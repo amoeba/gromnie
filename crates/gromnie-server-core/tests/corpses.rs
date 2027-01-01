@@ -1152,11 +1152,44 @@ async fn the_log_names_a_treasure_type_that_makes_no_sense() {
     }
 }
 
-/// Retail rolled what they left. These two are from captures, and always there.
+/// Nothing else is in there, even if all of its trophies are.
 #[tokio::test]
-async fn skulkers_leave_items_with_workmanship() {
-    let mut monster = prey();
-    monster.drops.retain(|drop| drop.chance == 1.0);
+async fn skulkers_leave_only_trophies_and_random_treasure() {
+    const DRUDGE_CHARM: u32 = 3669;
+    const PEPPERMINT_STICK: u32 = 13222;
+    const ACADEMY_STAMP: u32 = 20854;
+    let mut monster = MonsterRecord {
+        treasure: 1,
+        mundane: hoard(1, PYREAL, 7),
+        plain: hoard(0, APPLE, 1),
+        magic: hoard(0, APPLE, 1),
+        ..prey()
+    };
+    for drop in &mut monster.drops {
+        drop.chance = 1.0;
+    }
+    let test = world(vec![monster.clone()]).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let corpse = slay(&test, &mut ari, monster.id).await.object_id.0;
+    assert_eq!(open(&mut ari, corpse).await.len(), 4);
+    let items = test.store.inner.list_items(corpse).await.unwrap();
+    let mut items: Vec<_> = items.iter().map(|it| (it.class, it.amount)).collect();
+    items.sort_unstable();
+    let trophies = [DRUDGE_CHARM, PEPPERMINT_STICK, ACADEMY_STAMP].map(|class| (class, 1));
+    assert_eq!(items, [&[(PYREAL, 7)], &trophies[..]].concat());
+}
+
+/// The operator can have a monster leave such items. What these two are like is from captures.
+#[tokio::test]
+async fn a_corpse_has_items_with_workmanship() {
+    let mut monster = with_drops(&[(CHAINMAIL_GIRTH, 1), (WAR_AXE, 1)]);
+    for (drop, values) in monster.drops.iter_mut().zip([
+        "value=2030;armor=130;material=64;workmanship=3",
+        "value=583;burden=700;damage=16;melee_defense=2;attack=4;material=76;workmanship=5",
+    ]) {
+        drop.own_values = values.into();
+    }
     let test = world(vec![monster.clone()]).await;
     let mut ari = test.play().await;
     enter(&mut ari).await;

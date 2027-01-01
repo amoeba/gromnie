@@ -70,7 +70,6 @@ in italics.
 | Weapons, armor, clothing and scrolls | Jewelry, gems, tableware, pet devices, cloaks, spirit items, gems set on items | Not recorded | [Phase 4](roadmap.md#4-random-plain-items-tier-1) |
 | Some food, potions and Lead Peas | Ten foods and potions, Coalesced Mana, other peas, splitting peas | Ten: no definitions yet. Coalesced Mana: no source says what it did. Peas: not recorded | [Random treasure](mechanics.md#random-treasure) |
 | Trophies that monsters leave | What they're for. The Muddy Towel and the Whole Chicken | Uses: nobody wants them yet. Those two: the server can't describe their colors | [In](mechanics.md#in) *Corpses of monsters*, [phase 1](roadmap.md#1-drops-with-a-chance) |
-| Every Drudge Skulker leaves the same girth and axe (#410) | Retail rolled which items, and what they were like | Kept as the practical source for Salvaging and Tinkering | [Plain items](mechanics.md#plain-items) |
 | Corpses of normal monsters | Treasure from big monsters, rare items and their corpses | Later | [In](mechanics.md#in) *Corpses of monsters* |
 | Loot from monsters and chests | Aetheria, cloaks, society armor, Olthoi slag, casinos, treasure "quality" | Own mechanics, or nobody knows what quality did | [What these phases leave out](roadmap.md#what-these-phases-leave-out) |
 

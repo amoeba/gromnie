@@ -63,7 +63,7 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, five of magic ones, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain and magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, five of magic ones, and scrolls | More plain and magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
@@ -149,8 +149,8 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value
   is our own fit, and marked as that. The number of items is the captured one. Each class is as likely as in
-  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay for now (decided on
-  2026-12-29), as the practical source for Salvaging and Tinkering.
+  retail, and the ones that are missing leave nothing. The two fixed items of #410 are gone since
+  2026-12-31: Drudge Skulkers only leave trophies and random treasure.
 
 #### 5. Open chests that refill
 

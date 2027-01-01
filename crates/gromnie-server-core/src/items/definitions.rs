@@ -685,7 +685,7 @@ impl Definition {
     }
 }
 
-/// What's random treasure of tier 1, see `treasure`. Drudge Skulkers always leave two of them.
+/// What's random treasure of tier 1, see `treasure`.
 pub(crate) const STUDDED_LEATHER_GIRTH: u32 = 63;
 pub(crate) const CHAINMAIL_LEGGINGS: u32 = 80;
 pub(crate) const CLOTH_GLOVES: u32 = 121;
@@ -712,7 +712,7 @@ pub(crate) const STRENGTH_TO_COORDINATION: u32 = 23070;
 /// What summons a Mud Golem, and the class of that.
 pub(crate) const MUD_GOLEM_ESSENCE: u32 = 48886;
 pub const MUD_GOLEM_PET: u32 = 48887;
-/// What else Drudge Skulkers leave, see `monsters`.
+/// The trophies that Drudge Skulkers leave, see `monsters`.
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
 pub(crate) const PEPPERMINT_STICK: u32 = 13222;
 pub(crate) const ACADEMY_STAMP: u32 = 20854;

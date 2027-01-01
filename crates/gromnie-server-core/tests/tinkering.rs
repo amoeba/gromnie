@@ -108,7 +108,7 @@ fn fire_opal() -> NewItem {
     special(FIRE_OPAL_BAG, values)
 }
 
-/// As a Drudge Skulker leaves it, whose damage variance is that of all War Axes
+/// As one in the captures, whose damage variance is that of all War Axes
 fn axe(tinkers: Option<u32>) -> NewItem {
     let values = Values {
         value: Some(583),

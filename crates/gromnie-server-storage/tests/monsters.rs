@@ -273,7 +273,8 @@ async fn the_operator_can_change_what_monsters_leave() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "UPDATE monster_drops SET most = 9, chance = 0.25, own_values = '', temporary = 0 WHERE class = {0} AND item = 415;
+            "UPDATE monster_drops SET most = 9, chance = 0.25, temporary = 0 WHERE class = {0} AND item = 3669;
+             UPDATE monster_drops SET own_values = 'value=3', temporary = 0 WHERE class = {0} AND item = 13222;
              INSERT INTO monster_drops (class, item, least, most, chance, own_values) VALUES ({0}, 258, 2, 2, 0.5, ''), ({1}, 314, 1, 1, 1.0, 'damage=5');",
             first.class, second.class
         ))
@@ -288,7 +289,7 @@ async fn the_operator_can_change_what_monsters_leave() {
     };
     first.drops[0].most = 9;
     first.drops[0].chance = 0.25;
-    first.drops[0].own_values.clear();
+    first.drops[1].own_values = "value=3".into();
     let mut apples = drop(258, 2);
     apples.chance = 0.5;
     first.drops.insert(0, apples);
@@ -438,6 +439,28 @@ async fn the_operator_can_change_the_treasure_of_monsters() {
         }
     }
     assert_eq!(monsters(&dir.open()).await, expected);
+}
+
+/// Until #754, Drudge Skulkers always left these two. Rows of the operator stay.
+#[tokio::test]
+async fn drops_that_the_server_no_longer_has_go() {
+    let dir = TempDir::new("old-drops");
+    drop(dir.open());
+    let class = all()[0].class;
+    let add = |temporary: u32| {
+        let rows = format!(
+            "INSERT INTO monster_drops (class, item, least, most, chance, own_values, temporary) VALUES
+                 ({class}, 415, 1, 1, 1.0, 'armor=130;material=64;workmanship=3', {temporary}),
+                 ({class}, 31769, 1, 1, 1.0, 'damage=16;material=76;workmanship=5', {temporary});"
+        );
+        dir.world().execute_batch(&rows).unwrap();
+    };
+    add(1);
+    assert_eq!(monsters(&dir.open()).await, all());
+    add(0);
+    let changed = monsters(&dir.open()).await;
+    let items: Vec<_> = changed[0].drops.iter().map(|it| it.item).collect();
+    assert_eq!(items, [415, 3669, 13222, 20854, 31769]);
 }
 
 /// What an older version of the server had in its lists would add to the new chances, so that they'd
