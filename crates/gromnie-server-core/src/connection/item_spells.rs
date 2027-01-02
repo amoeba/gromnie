@@ -11,9 +11,10 @@ use asheron_rs::gameevents::{MagicDispelEnchantment, MagicUpdateEnchantment};
 
 use super::Connection;
 use super::enchantments::{layered, to_client};
+use super::kills::RETRY_AFTER;
 use super::waking::time_left;
 use crate::cloaks::Cloak;
-use crate::enchantments::Enchantment;
+use crate::enchantments::{Enchantment, Standing};
 use crate::experience::CharacterStats;
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack};
@@ -42,6 +43,13 @@ impl WatchedMana {
     pub(super) fn repeat(&mut self, now: f64) {
         self.next = Some(now + REPEAT);
     }
+}
+
+/// What the character wore when it came back and whose spells couldn't be read, as it was then, and
+/// when to try that again.
+pub(super) struct Unread {
+    items: Vec<(u32, Stack)>,
+    waits_until: f64,
 }
 
 /// Why the spells of an item don't work.
@@ -170,27 +178,102 @@ impl Connection {
 
     /// The items whose spells work for a character that comes back with these on, and that has
     /// earned this much, as `CharacterStats::item_experience`. That uses no mana, and Arcane Lore
-    /// doesn't matter anymore, as in ACE.
+    /// doesn't matter anymore, as in ACE. Those whose spells can't be read come later, with
+    /// `begin_unread_spells`.
     pub(super) async fn working_items(
         &self,
         items: &Inventory,
         age: u32,
         earned: u64,
-    ) -> Vec<(u32, ItemSpells)> {
+    ) -> (Vec<(u32, ItemSpells)>, Option<Unread>) {
         let mut items = items.clone();
         items.count_down(age, (self.now_fn)());
         items.grow_cloak(earned);
+        let worn = items.items().iter().filter(|it| it.worn_in().is_some());
+        let worn = worn.map(|item| (item.id, item.stack.clone()));
+        self.read_spells(worn.collect()).await
+    }
+
+    /// The spells of these items, as far as they work, and the items whose spells can't be read.
+    async fn read_spells(
+        &self,
+        items: Vec<(u32, Stack)>,
+    ) -> (Vec<(u32, ItemSpells)>, Option<Unread>) {
         let mut working = Vec::new();
-        for item in items.items().iter().filter(|item| item.worn_in().is_some()) {
-            if item.stack.mana().is_some_and(|(mana, _)| mana == 0) {
+        let mut unread = Vec::new();
+        for (id, stack) in items {
+            if stack.mana().is_some_and(|(mana, _)| mana == 0) {
                 continue;
             }
-            match self.item_spells(item.id, &item.stack).await {
-                Ok(spells) => working.extend(spells.map(|spells| (item.id, spells))),
-                Err(err) => self.log(&format!("STORE_ERROR spells: {err}")),
+            match self.item_spells(id, &stack).await {
+                Ok(spells) => working.extend(spells.map(|spells| (id, spells))),
+                Err(err) => {
+                    self.log(&format!("STORE_ERROR spells: {err}"));
+                    unread.push((id, stack));
+                }
             }
         }
-        working
+        (working, self.try_later(unread))
+    }
+
+    fn try_later(&self, items: Vec<(u32, Stack)>) -> Option<Unread> {
+        let waits_until = (self.now_fn)() + RETRY_AFTER;
+        (!items.is_empty()).then_some(Unread { items, waits_until })
+    }
+
+    /// How long until this tries again to read the spells of what the character came back with.
+    pub(super) fn reads_spells_in(&self, now: f64) -> Option<Duration> {
+        if self.logging_off.is_some() {
+            return None;
+        }
+        Some(time_left(
+            self.unread.as_ref()?.waits_until,
+            now,
+            RETRY_AFTER,
+        ))
+    }
+
+    /// The spells that couldn't be read when the character came back work from now on, if it still
+    /// wears these items. As they would have worked since then, nobody is told that they were cast
+    /// just now.
+    pub(super) async fn begin_unread_spells(&mut self) -> Vec<Vec<u8>> {
+        if self.reads_spells_in((self.now_fn)()) != Some(Duration::ZERO) {
+            return Vec::new();
+        }
+        let Some(Unread { items, .. }) = self.unread.take() else {
+            return Vec::new();
+        };
+        let (character_id, _) = self.actor_identity();
+        // Nothing can be taken off or traded until they work.
+        let Some(_locks) = self.lock_items(None).await else {
+            return Vec::new();
+        };
+        let Some(inventory) = self.load_items(character_id).await else {
+            self.unread = self.try_later(items);
+            return Vec::new();
+        };
+        let now_worn = |(id, before): (u32, Stack)| {
+            // It was put on again, or it's a cloak that has reached a level.
+            if self.presence.as_ref()?.has_working_spells(id) {
+                return None;
+            }
+            let mut items = inventory.items().iter();
+            let item = items.find(|item| item.id == id && item.worn_in().is_some())?;
+            // The player may not know yet that a cloak has reached a level. `raise_cloak` tells
+            // them, and begins that spell.
+            let is_cloak = Cloak::of(&before).is_some();
+            Some((id, if is_cloak { before } else { item.stack.clone() }))
+        };
+        let worn = items.into_iter().filter_map(now_worn).collect();
+        let (working, unread) = self.read_spells(worn).await;
+        self.unread = unread;
+        let mut outputs = Vec::new();
+        for (id, spells) in working {
+            for (enchantment, _) in self.let_work(id, spells) {
+                outputs.extend(self.build_begun(&enchantment));
+            }
+        }
+        outputs
     }
 
     /// How long until the player has to hear of an item's mana.
@@ -306,7 +389,6 @@ impl Connection {
         id: u32,
         spells: ItemSpells,
     ) -> (Vec<Vec<u8>>, Effects) {
-        let now = (self.now_fn)();
         let mut effects = Effects::default();
         for spell in &spells.on_item {
             match self.world.spell(&*self.store, spell.spell).await {
@@ -314,22 +396,10 @@ impl Connection {
                 Err(err) => self.log(&format!("STORE_ERROR spells: {err}")),
             }
         }
-        let (name, on_wearer) = (spells.name.clone(), spells.on_wearer.clone());
-        let mut begun = Vec::new();
-        if let Some(presence) = &self.presence {
-            presence.begin_item_spells(id, spells);
-            begun = presence.enchant_wearer(now, on_wearer);
-        }
-        let watched = self.watched_mana.as_mut().filter(|it| it.item == id);
-        if let Some(watched) = watched {
-            watched.repeat(now);
-        }
+        let name = spells.name.clone();
         let mut outputs = Vec::new();
-        for (enchantment, standing) in begun {
-            let content = MagicUpdateEnchantment {
-                enchantment: to_client(&enchantment, 0),
-            };
-            outputs.extend(self.build_event(GameEvent::MagicUpdateEnchantment, &content));
+        for (enchantment, standing) in self.let_work(id, spells) {
+            outputs.extend(self.build_begun(&enchantment));
             match self.world.spell(&*self.store, enchantment.spell).await {
                 Ok(Some(spell)) => {
                     effects.on_wearer.push(effect_of(&spell));
@@ -343,6 +413,29 @@ impl Connection {
             }
         }
         (outputs, effects)
+    }
+
+    /// The spells of an item that the character wears work from now on. Returns those that work on
+    /// the character.
+    fn let_work(&mut self, id: u32, spells: ItemSpells) -> Vec<(Enchantment, Standing)> {
+        let now = (self.now_fn)();
+        let on_wearer = spells.on_wearer.clone();
+        let watched = self.watched_mana.as_mut().filter(|it| it.item == id);
+        if let Some(watched) = watched {
+            watched.repeat(now);
+        }
+        let Some(presence) = &self.presence else {
+            return Vec::new();
+        };
+        presence.begin_item_spells(id, spells);
+        presence.enchant_wearer(now, on_wearer)
+    }
+
+    fn build_begun(&mut self, enchantment: &Enchantment) -> Vec<Vec<u8>> {
+        let content = MagicUpdateEnchantment {
+            enchantment: to_client(enchantment, 0),
+        };
+        self.build_event(GameEvent::MagicUpdateEnchantment, &content)
     }
 
     /// Show the effects of an item's spells on whoever put it on, to everyone near too. In the

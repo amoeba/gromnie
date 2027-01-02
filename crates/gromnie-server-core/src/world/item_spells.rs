@@ -97,6 +97,15 @@ impl Presence {
         }
     }
 
+    /// Whether the spells of this item work, as the character wears it.
+    pub(crate) fn has_working_spells(&self, id: u32) -> bool {
+        let state = self.world();
+        let session = state
+            .as_ref()
+            .and_then(|it| it.sessions.get(&self.character));
+        session.is_some_and(|it| it.item_spells.contains_key(&id))
+    }
+
     /// Spells of an item that the character wears begin to work on it. Returns them with their
     /// layers, and how they get along with the others.
     pub(crate) fn enchant_wearer(

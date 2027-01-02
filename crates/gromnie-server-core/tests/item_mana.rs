@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use asheron_rs::enums::{ChatFragmentType, EquipMask, GameAction, PropertyInt, S2CMessage};
@@ -238,4 +239,90 @@ async fn clients_hear_nothing_of_mana_after_logging_off() {
     ari.start_log_off().await;
     test.server.wait(5);
     assert_eq!(share(&ari.woken().await), []);
+}
+
+/// Ari comes back with this on after the server started again, and its spells can't be read.
+async fn come_back_without_spells(test: &mut Test, item: u32, slots: EquipMask) -> Player {
+    let mut ari = test.play().await;
+    ari.send(wear(item, slots)).await;
+    ari.log_off().await;
+    test.server.restart();
+    test.store.failing_spells.store(true, Ordering::Relaxed);
+    test.play().await
+}
+
+/// It uses as much mana as if they had worked all the time.
+#[tokio::test]
+async fn items_work_later_if_their_spells_cannot_be_read_at_login() {
+    let mut test = Test::new().await;
+    let helm = test.fill(&[helm(500)]).await[0];
+    let mut ari = come_back_without_spells(&mut test, helm, EquipMask::HEAD).await;
+    let armor = async |ari: &mut Player| {
+        let seen = examine(ari, helm).await;
+        seen.ints[&(PropertyInt::ArmorLevel as u32)]
+    };
+    assert_eq!(armor(&mut ari).await, 120);
+    for _ in 0..13 {
+        assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(5)));
+        assert_eq!(heard(&ari.wake().await), [""; 0]);
+    }
+    assert_eq!(mana_of(&mut ari, helm).await, 497);
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    assert_eq!(heard(&ari.wake().await), [""; 0]);
+    assert_eq!(armor(&mut ari).await, 170);
+    assert_eq!(mana_of(&mut ari, helm).await, 497);
+    test.server.wait(20);
+    assert_eq!(mana_of(&mut ari, helm).await, 496);
+    ari.send(take_off(&test, helm)).await;
+    assert_eq!(own_values(&test).await, Some("mana=496".into()));
+    assert_eq!(armor(&mut ari).await, 120);
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
+/// Another player has it by then, who doesn't wear it.
+#[tokio::test]
+async fn items_that_were_traded_do_not_work_later() {
+    let mut test = with_focus().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let trinket = test.fill(&[NewItem::new(TRINKET, 1)]).await[0];
+    let mut ari = come_back_without_spells(&mut test, trinket, TRINKET_SLOT).await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let started = tell(&mut ari, open(bo)).await;
+    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+        panic!("{started:?}");
+    };
+    ari.send(offer(trinket)).await;
+    // Nobody can agree right after the offer changed.
+    test.server.wait(4);
+    ari.send(accept(*stamp, &[trinket], &[])).await;
+    bob.send(accept(*stamp, &[], &[trinket])).await;
+    assert_eq!(test.has().await, []);
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    ari.wake().await;
+    for player in [&mut ari, &mut bob] {
+        player.send(query(trinket)).await;
+        assert_eq!(player.conn.wakes_in(), None, "nothing uses mana");
+    }
+}
+
+/// Without mana, there's nothing to wait for.
+#[tokio::test]
+async fn items_that_ran_out_meanwhile_do_not_work_later() {
+    let mut test = Test::new().await;
+    let helm = test.fill(&[helm(2)]).await[0];
+    let mut ari = come_back_without_spells(&mut test, helm, EquipMask::HEAD).await;
+    test.server.wait(60);
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    ari.wake().await;
+    assert_eq!(mana_of(&mut ari, helm).await, 0);
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
+#[tokio::test]
+async fn items_do_not_work_later_for_someone_who_logs_off() {
+    let mut test = Test::new().await;
+    let helm = test.fill(&[helm(500)]).await[0];
+    let mut ari = come_back_without_spells(&mut test, helm, EquipMask::HEAD).await;
+    ari.log_off().await;
+    assert_eq!(ari.conn.wakes_in(), None);
 }

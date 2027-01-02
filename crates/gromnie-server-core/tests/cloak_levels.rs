@@ -668,3 +668,85 @@ async fn a_lost_cloak_has_what_is_not_stored_yet() {
     let own = stored(&test, corpse, cloak).await.own.unwrap();
     assert_eq!(&*own, "max_level=1;item_experience=1005");
 }
+
+/// Ari comes back with the cloak on after the server started again, and its spells can't be read.
+async fn come_back_without_spells(test: &mut Test, cloak: u32) -> Player {
+    let mut ari = test.play().await;
+    ari.send(wear(cloak, CLOAK_SLOT)).await;
+    ari.log_off().await;
+    test.server.restart();
+    test.store.failing_spells.store(true, Ordering::Relaxed);
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    assert_eq!(heard(&pass(test, &mut ari, 11).await), []);
+    ari
+}
+
+/// Then it's as if it had worked when they came back: nothing says that it was cast just now.
+#[tokio::test]
+async fn a_cloak_works_later_if_its_spell_cannot_be_read_at_login() {
+    let (mut test, _) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, BILLION)]).await[0];
+    let mut ari = come_back_without_spells(&mut test, cloak).await;
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    let received = pass(&test, &mut ari, 5).await;
+    assert_eq!(heard(&received), [Begins(SPELLS[0])]);
+    let begun = events(&received, GameEvent::MagicUpdateEnchantment as u32);
+    let begun = read::<MagicUpdateEnchantment>(&begun[0]).enchantment;
+    check(&begun, cloak, 1);
+    assert_eq!(heard(&pass(&test, &mut ari, 11).await), []);
+    let told = heard(&ari.send(take_off(&test, cloak)).await);
+    assert_eq!(told, [Ends(SPELLS[0])]);
+}
+
+#[tokio::test]
+async fn a_cloak_that_was_taken_off_does_not_work_later() {
+    let (mut test, _) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, BILLION)]).await[0];
+    let mut ari = come_back_without_spells(&mut test, cloak).await;
+    assert_eq!(heard(&ari.send(take_off(&test, cloak)).await), []);
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    assert_eq!(heard(&pass(&test, &mut ari, 11).await), []);
+    let worn = [Begins(SPELLS[0]), cast("I"), Shows(test.ari, SKILL_UP, 1.0)];
+    assert_eq!(heard(&ari.send(wear(cloak, CLOAK_SLOT)).await), worn);
+}
+
+/// Once the player has put it on again, its spell works already.
+#[tokio::test]
+async fn a_cloak_that_was_put_on_again_does_not_work_twice() {
+    let (mut test, _) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, BILLION)]).await[0];
+    let mut ari = come_back_without_spells(&mut test, cloak).await;
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    ari.send(take_off(&test, cloak)).await;
+    let told = heard(&ari.send(wear(cloak, CLOAK_SLOT)).await);
+    assert!(told.contains(&Begins(SPELLS[0])), "{told:?}");
+    assert_eq!(heard(&pass(&test, &mut ari, 11).await), []);
+}
+
+/// The player gets the spell of the level that they know about, and that of the next with its level.
+#[tokio::test]
+async fn a_cloak_that_works_later_still_reaches_levels() {
+    for delay in [0.0, 20.0] {
+        let mut npc = wanting(APPLE, 1000);
+        npc.emotes[1].delay = delay;
+        let store = MemoryStore::new().with_npcs(vec![npc.clone()]);
+        let mut test = Test::with_store(store).await;
+        let stats = veteran();
+        test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+        let items = [cloak(2, 3 * BILLION - 1000), NewItem::new(APPLE, 1)];
+        let ids = test.fill(&items).await;
+        let mut ari = come_back_without_spells(&mut test, ids[0]).await;
+        test.store.failing_spells.store(false, Ordering::Relaxed);
+        let mut received = ari.send(give(npc.id, ids[1], 1)).await;
+        received.extend(pass(&test, &mut ari, 30).await);
+        let mut told = heard(&received);
+        told.retain(|it| matches!(it, Begins(_) | Ends(_)) || *it == rises_to(2));
+        let mut expected = vec![rises_to(2), Begins(SPELLS[1])];
+        if delay > 0.0 {
+            expected.insert(0, Begins(SPELLS[0]));
+            expected.insert(2, Ends(SPELLS[0]));
+        }
+        assert_eq!(told, expected, "after {delay} seconds");
+    }
+}

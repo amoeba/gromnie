@@ -55,6 +55,7 @@ impl Connection {
         let actions = actions.chain(altering);
         let actions = actions.chain(errand).chain(earned);
         let actions = actions.chain(self.raises_cloak_in(now));
+        let actions = actions.chain(self.reads_spells_in(now));
         let actions = actions
             .chain(enchantment)
             .chain(on_item)
@@ -113,6 +114,7 @@ impl Connection {
         outputs.extend(self.handle_held().await);
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.raise_cloak_late().await);
+        outputs.extend(self.begin_unread_spells().await);
         outputs.extend(self.hear_of_death());
         outputs.extend(self.end_late_questions().await);
         outputs.extend(self.end_enchantments().await);
