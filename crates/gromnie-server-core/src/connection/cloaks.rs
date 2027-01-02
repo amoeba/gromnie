@@ -11,6 +11,7 @@ use super::Connection;
 use super::hand_ins::Talk;
 use super::kills::RETRY_AFTER;
 use super::waking::time_left;
+use crate::spells::SpellRecord;
 use crate::world::{ItemSpells, Presence, Risen};
 
 /// `AetheriaLevelUp` in ACE's `PlayScript`, and how strong it was every time.
@@ -73,26 +74,43 @@ impl Connection {
         outputs
     }
 
+    /// How long until the character's cloak casts a spell on them. That's at once, unless it
+    /// couldn't be stored.
+    pub(super) fn weaves_in(&self, now: f64) -> Option<Duration> {
+        if self.logging_off.is_some() || !self.presence.as_ref()?.weaves() {
+            return None;
+        }
+        let waits_until = self.weaving_waits_until;
+        Some(waits_until.map_or(Duration::ZERO, |at| time_left(at, now, RETRY_AFTER)))
+    }
+
     /// The character's cloak casts a spell on them, if it's time for that. In the captures, the spell
     /// was the first thing that the player heard of the hit, but here it has to be stored first.
     pub(super) async fn weave(&mut self) -> Vec<Vec<u8>> {
-        let Some(spell) = self.presence.as_ref().and_then(Presence::take_woven) else {
-            return Vec::new();
-        };
-        let is_falling = self.presence.as_ref().is_some_and(Presence::is_falling);
-        if self.logging_off.is_some() || is_falling {
+        if self.weaves_in((self.now_fn)()) != Some(Duration::ZERO) {
             return Vec::new();
         }
+        self.weaving_waits_until = None;
+        let Some(number) = self.presence.as_ref().and_then(Presence::take_woven) else {
+            return Vec::new();
+        };
         let world = self.world.clone();
-        let spell = match world.spell(&*self.store, spell).await {
-            Ok(Some(spell)) => spell,
+        let (spell, begun) = match world.spell(&*self.store, number).await {
+            Ok(Some(spell)) => {
+                let begun = self.enchant(&spell).await;
+                (spell, begun)
+            }
             Ok(None) => return Vec::new(),
             Err(err) => {
                 self.log(&format!("STORE_ERROR spells: {err}"));
-                return Vec::new();
+                (SpellRecord::default(), None)
             }
         };
-        let Some((begun, _)) = self.enchant(&spell).await else {
+        let Some((begun, _)) = begun else {
+            self.weaving_waits_until = Some((self.now_fn)() + RETRY_AFTER);
+            if let Some(presence) = &self.presence {
+                presence.weave_later(number);
+            }
             return Vec::new();
         };
         // They read about the hit first.

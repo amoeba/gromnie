@@ -98,11 +98,13 @@ pub(crate) enum Harm {
 /// 5 seconds between two. In the captures, there were five pairs within that, some in the same second.
 const CHANCE: f64 = 0.05;
 
-/// How much of that is left if a spell hits. It's our own estimate too: 1,418 of them had 3 effects
-/// instead of 30.
+/// How much of that is left for a spell that takes health at once. This is OUR OWN ESTIMATE too, and it
+/// rests on only 3 effects, where `CHANCE` predicts 30 for 1,418 spells. All three are certain: the
+/// player read in the same moment that the spell did 0 points. Two were bolts and one an arc, all by
+/// monsters, which is too few to tell kinds of spells or casters apart. ACE has no such difference.
 const TAKES_FROM_SPELLS: f64 = 0.1;
 
-/// The same for cloaks that cast a spell, which never did: 58 effects were to be expected in 3,362.
+/// The same for cloaks that cast a spell: none did in 3,362 spells, where `CHANCE` predicts 58.
 const CASTS_AT_SPELLS: f64 = 0.0;
 
 /// How likely the effect of a cloak at this level helps against something that takes this share of its
@@ -132,13 +134,13 @@ pub(crate) fn reduced(damage: u32, by_player: bool) -> u32 {
     })
 }
 
-/// How much a drain gives its caster if a cloak left only `left` of the `whole` loss. They can't gain
-/// what the target doesn't lose.
-pub(crate) fn gained(gains: u32, left: u32, whole: u32) -> u32 {
+/// How many of these points are still there if a cloak left only `left` of the `whole` damage: what the
+/// caster of a drain gains, for example, as that can't be what the target didn't lose.
+pub(crate) fn scaled(points: u32, left: u32, whole: u32) -> u32 {
     if left >= whole {
-        return gains;
+        return points;
     }
-    (u64::from(gains) * u64::from(left) / u64::from(whole)) as u32
+    (u64::from(points) * u64::from(left) / u64::from(whole)) as u32
 }
 
 /// What makes a cloak different from other clothes.
@@ -336,10 +338,10 @@ mod tests {
 
     #[test]
     fn a_drain_gives_its_caster_no_more_than_it_takes() {
-        assert_eq!(gained(90, 180, 180), 90);
-        assert_eq!(gained(90, 80, 180), 40);
-        assert_eq!(gained(90, 0, 180), 0);
-        assert_eq!(gained(0, 0, 0), 0);
+        assert_eq!(scaled(90, 180, 180), 90);
+        assert_eq!(scaled(90, 80, 180), 40);
+        assert_eq!(scaled(90, 0, 180), 0);
+        assert_eq!(scaled(5, 0, 0), 5);
     }
 
     #[test]

@@ -666,7 +666,7 @@ impl Spellbook {
 /// `items::definitions`. The dispels are at levels VII and VIII, except for the three
 /// that only vendors cast. The ties and recalls have no level in their names, but take
 /// what those of level III take. Those that summon portals at levels I, II and III take what others
-/// of levels IV, V and VI take. The five weaves at the end are those of cloaks.
+/// of levels IV, V and VI take. Only cloaks have the last six.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
 pub fn temporary() -> [SpellRecord; 123] {

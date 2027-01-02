@@ -4,6 +4,8 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use asheron_rs::enums::{
     AttackHeight, ChatFragmentType, DamageType, EnchantmentTypeFlags, EquipmentSet, GameAction,
     GameEvent, PropertyInt64, S2CMessage,
@@ -273,6 +275,30 @@ async fn a_cloak_makes_all_skills_better_for_a_while() {
     seen.retain(|it| matches!(it, SkillUp(_) | Spellcasting(_)));
     let expected = [SkillUp(fight.test.ari), Spellcasting(WEAVES.into())];
     assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn a_spell_of_a_cloak_that_cannot_be_stored_comes_later() {
+    for _ in 0..300 {
+        let mut fight = Fight::new(WEAVES_SKILL, 31_000_000_000).await;
+        let failing = &fight.test.store.clone().failing_stats;
+        failing.store(true, Ordering::Relaxed);
+        let told = fight.first_hit().await;
+        failing.store(false, Ordering::Relaxed);
+        // It waits only if the cloak did something.
+        let waits = fight.ari.conn.wakes_in().filter(|it| !it.is_zero());
+        if told.is_none() || waits.is_none() {
+            continue;
+        }
+        for _ in 0..6 {
+            let told = heard(&fight.pass(1).await);
+            // Another hit would have its own.
+            if told.iter().any(weaves) && !told.iter().any(|it| matches!(it, Hurt(_))) {
+                return;
+            }
+        }
+    }
+    panic!("it never came");
 }
 
 /// In the captures, those that take damage away did nothing in 6,142 hits.

@@ -2,6 +2,7 @@
 
 use super::examine::roll;
 use super::fights::Fight;
+use super::player_deaths::Life;
 use super::{Presence, Session, State, World};
 use crate::cloaks::{self, Cloak, Effect, Harm};
 use crate::items::{Item, Stack};
@@ -88,7 +89,8 @@ impl State {
         self.soften_by(roll, Harm::Curse, by, target, damage)
     }
 
-    fn soften_by(
+    /// With this roll, which has to be below the chance.
+    pub(super) fn soften_by(
         &mut self,
         roll: f64,
         harm: Harm,
@@ -184,6 +186,18 @@ impl Presence {
     pub(crate) fn take_woven(&self) -> Option<u16> {
         let mut state = self.world()?;
         state.sessions.get_mut(&self.character)?.woven.take()
+    }
+
+    /// That spell couldn't be stored, so it's for later, unless the character died meanwhile or the
+    /// cloak cast another one.
+    pub(crate) fn weave_later(&self, spell: u16) {
+        let mut state = self.world();
+        let sessions = state.as_mut().map(|state| &mut state.sessions);
+        let session = sessions.and_then(|it| it.get_mut(&self.character));
+        // Nothing hurts those who aren't mortal, so they've just died.
+        if let Some(session) = session.filter(|it| it.life == Life::Mortal) {
+            session.woven.get_or_insert(spell);
+        }
     }
 
     /// Show everyone else near that the character's cloak cast a spell, which looks like this. Its

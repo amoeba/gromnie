@@ -1989,8 +1989,19 @@ experience, like 418 of 419 such cloaks that monsters had left, and with the val
   simple form. All of it is in `chance` in `cloaks.rs`. There's no wait between two effects: in the captures, some came in the same second.
 - **What counts as a hit:** melee, arrows and the like, and ticks of [curses](#void-magic), with what they take after armor, shields and
   resistances. Critical hits count too.
-- **Spells that take health at once** rarely do anything, which is an estimate of ours as well: they never set Cloaked in Skill off (0 of 3,362, where 58 were to be expected), and
-  the other effect a tenth as often (3 of 1,418, instead of 30).
+- **Spells that take health at once** never set Cloaked in Skill off, and the other effect a tenth as often as other hits. That tenth is
+  our own estimate too, from only 3 effects. All three are certain, as the spell did 0 points in the same moment, but they're too few to tell
+  kinds of spells or casters apart. ACE treats spells like any other hit.
+
+  | In the captures | Hits | Effects | Predicted by the 5% |
+  |---|---|---|---|
+  | Melee and missiles, both effects | 103,153 | 233 | 229 |
+  | Ticks of curses, both effects | 407 | 12 | 8 |
+  | Spells, with a cloak that casts a spell | 3,362 | 0 | 58 |
+  | Spells, with a cloak that takes damage away | 1,418 | 3 | 30 |
+
+  That's not from how captures show spells: both effects have texts of their own, and apart from those 3, none came in the same moment
+  as a spell, other than with a weapon's hit.
 - **Less damage:** up to 200 less, and up to 100 if a player did it. In the captures, 120 of 122 hits were down to nothing, one
   was from 261 to 61, and one from 162 to 62, most likely by a player. ACE has the same 100. The wearer reads "Your cloak reduced the damage from 261 down to 61!" and then
   about the hit with what's left. Nobody else is told. It can save someone from dying, as it did once in the captures. For ticks of curses, both numbers

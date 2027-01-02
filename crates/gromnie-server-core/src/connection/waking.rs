@@ -7,7 +7,6 @@
 use std::time::Duration;
 
 use super::Connection;
-use crate::world::Presence;
 
 impl Connection {
     /// How long until something that the character waits for is due. A host should
@@ -56,8 +55,7 @@ impl Connection {
         let actions = actions.chain(altering);
         let actions = actions.chain(errand).chain(earned);
         let actions = actions.chain(self.raises_cloak_in(now));
-        let weaves = self.presence.as_ref().is_some_and(Presence::weaves);
-        let actions = actions.chain(weaves.then_some(Duration::ZERO));
+        let actions = actions.chain(self.weaves_in(now));
         let actions = actions.chain(self.reads_spells_in(now));
         let actions = actions
             .chain(enchantment)

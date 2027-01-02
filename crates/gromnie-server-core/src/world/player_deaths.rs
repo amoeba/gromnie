@@ -233,6 +233,7 @@ impl State {
         session.give_up();
         session.mode_after_meal = None;
         session.dying = None;
+        session.woven = None;
         session.life = Life::Falling(now + FALLING_TIME);
         session.stop_waiting(now + FALLING_TIME);
         let killer = looter

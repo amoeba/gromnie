@@ -25,7 +25,7 @@ use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
 use crate::bows::Launcher;
-use crate::cloaks::Harm;
+use crate::cloaks::{self, Harm};
 use crate::combat::{
     MONSTER_POWER, UNARMED_TIME, USUAL_BLOW, blood, cry, pick, strength_factor, swing_speed,
 };
@@ -459,7 +459,7 @@ impl State {
         let whole = hit.damage;
         hit.damage = self.soften(Harm::Hit, blow.by, target, whole);
         // In the captures, there was only the sound of the hit when nothing was left.
-        hit.unresisted = hit.unresisted.saturating_sub(whole - hit.damage);
+        hit.unresisted = cloaks::scaled(hit.unresisted, hit.damage, whole);
         let Some(session) = self.sessions.get(&target) else {
             return;
         };
@@ -519,6 +519,7 @@ mod tests {
     use crate::examine::Traits;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
+    use crate::items::definitions::PLAIN_CLOAK;
     use crate::monsters::{MonsterRecord, temporary};
     use crate::skills::{CREATION_SKILLS, ENDURANCE, MELEE_DEFENSE, QUICKNESS, STRENGTH, Skills};
     use crate::store::{MemoryStore, Played};
@@ -748,6 +749,43 @@ mod tests {
         let (kind, volume) = wounds[0].unwrap();
         assert_eq!(kind, DamageType::PIERCING);
         assert!((f64::from(volume) - (0.5 + hits[0].1 / 2.0)).abs() < 1e-6);
+    }
+
+    /// The player's resistance leaves half here.
+    #[tokio::test]
+    async fn nobody_cries_out_if_a_cloak_left_nothing() {
+        let world = world(|_| ()).await;
+        let player = play(&world, 0.0, 1);
+        player.wear_cloak(PLAIN_CLOAK, 5);
+        let mut state = world.lock();
+        let wounds = (0..500).find_map(|_| {
+            let ari = state.sessions.get_mut(&1).unwrap();
+            ari.details.traits.max_vitals[0] = 200;
+            ari.details.traits.vitals[0] = 200;
+            ari.fights.clear();
+            let blow = Blow {
+                by: 7,
+                name: "Drudge",
+                kind: DamageType::SLASHING,
+                is_critical: false,
+            };
+            let hit = Hit {
+                damage: 150,
+                unresisted: 300,
+                height: AttackHeight::Medium,
+                location: DamageLocation::Chest,
+                from: Position::HOLTBURG,
+            };
+            state.strike_player(0.0, 1, &blow, hit);
+            let fights = &state.sessions[&1].fights;
+            let wounds = fights.iter().filter_map(|it| match it {
+                Fight::Struck { wound, .. } => Some(wound.is_some()),
+                _ => None,
+            });
+            let is_reduced = fights.iter().any(|it| matches!(it, Fight::Magic(_)));
+            is_reduced.then(|| wounds.collect::<Vec<_>>())
+        });
+        assert_eq!(wounds, Some(vec![false]));
     }
 
     #[tokio::test]
