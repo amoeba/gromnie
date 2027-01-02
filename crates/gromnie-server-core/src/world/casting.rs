@@ -15,6 +15,7 @@ use super::healing::{HEALTH, MANA};
 use super::monster_archery::Archer;
 use super::player_deaths::Blow;
 use super::{Presence, Session, State, World};
+use crate::cloaks::{self, Harm};
 use crate::combat::hit_chance;
 use crate::deaths::describe_kill;
 use crate::emotes::Pose;
@@ -687,18 +688,21 @@ impl Presence {
             is_critical: false,
         };
         let spell = &cast.spell.name;
+        let [points, gained] = state.drawn(roll(), me, cast, [health, missing]);
         if cast.effect == SpellEffect::Harm {
-            let points = cast.spell.points(roll());
             let (taken, kill) = state.strike_with_magic(now, cast.target, points, &blow, |taken| {
-                let taken = count(taken);
-                format!("{caster} casts {spell} and drains {taken} of your health.")
+                let text = format!(
+                    "{caster} casts {spell} and drains {} of your health.",
+                    count(taken)
+                );
+                (taken > 0).then_some(text)
             });
             return Landing::Harmed(name, taken, kill);
         }
-        let [points, gained] = cast.spell.moved(health, missing);
         let (_, kill) = state.strike_with_magic(now, cast.target, points, &blow, |taken| {
-            let taken = count(taken);
-            format!("You lose {taken} of health due to {caster} casting {spell} on you")
+            let lost = count(taken);
+            let text = format!("You lose {lost} of health due to {caster} casting {spell} on you");
+            (taken > 0).then_some(text)
         });
         let gained = state.restore(now, me, HEALTH, gained).unwrap_or(0);
         Landing::Drained(name, gained, kill)
@@ -1129,6 +1133,20 @@ impl State {
         Some((item.id, item.stack.definition.name.clone()))
     }
 
+    /// How much health a spell takes from its target, whose cloak may save some of that, and how much
+    /// the caster gets. `vitals` are the target's health and how much the caster's lacks. A cloak helps
+    /// if the roll is low enough.
+    fn drawn(&mut self, roll_of_cloak: f64, me: u32, cast: &Cast, vitals: [u32; 2]) -> [u32; 2] {
+        let [health, missing] = vitals;
+        let [whole, gained] = match cast.effect {
+            SpellEffect::Harm => [cast.spell.points(roll()), 0],
+            _ => cast.spell.moved(health, missing),
+        };
+        let damage = (whole, whole);
+        let points = self.soften_by(roll_of_cloak, Harm::Spell, me, cast.target, damage);
+        [points, cloaks::scaled(gained, points, whole)]
+    }
+
     /// See whether the target resists a spell of someone with this name. If that's a
     /// player, they read it. The chance is the same as in melee: ACE's
     /// `MagicDefenseCheck` in `WorldObject_Magic.cs`.
@@ -1141,7 +1159,8 @@ impl State {
     }
 
     /// Take this much health from a monster or a player with a spell. A player reads
-    /// `text` about what they lost, unless that kills them. Returns how much it was, and
+    /// `text` about what they lost, unless that kills them. Like the caster, they read nothing about
+    /// a drain that did nothing. Returns how much it was, and
     /// what the caster reads if it's fatal.
     pub(super) fn strike_with_magic(
         &mut self,
@@ -1149,7 +1168,7 @@ impl State {
         target: u32,
         points: u32,
         blow: &Blow,
-        text: impl FnOnce(u32) -> String,
+        text: impl FnOnce(u32) -> Option<String>,
     ) -> (u32, Option<Kill>) {
         if !self.sessions.contains_key(&target) {
             let name = self.monsters.living(target).map(|it| it.name.clone());
@@ -1168,9 +1187,8 @@ impl State {
             let health = session.details.traits.vitals[HEALTH];
             session.tell_own(Fight::OwnVital(HEALTH, health));
         }
-        // Like the caster, who reads nothing about a drain that did nothing.
-        if hurt.taken > 0 {
-            self.tell_target(target, text(hurt.taken));
+        if let Some(text) = text(hurt.taken) {
+            self.tell_target(target, text);
         }
         (hurt.taken, None)
     }
@@ -1266,6 +1284,64 @@ impl Session {
             Err(WeenieError::YouCantDoThatWhileInTheAir)
         } else {
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::fellowship::Fellow;
+    use crate::items::definitions::PLAIN_CLOAK;
+    use crate::spells::temporary;
+    use crate::store::{FIRST_CHARACTER_ID, Played};
+
+    /// It's 100 less between players. Whoever drains health doesn't gain what the cloak saved.
+    #[test]
+    fn a_cloak_takes_from_spells_that_take_health() {
+        const ARI: u32 = FIRST_CHARACTER_ID;
+        let world = Arc::new(World::new());
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(ARI, "Ari", &stats);
+        let setup = CharacterSetup::default();
+        let ari = world.enter(0.0, fellow, setup, "a".into(), stats, Played::default());
+        ari.wear_cloak(PLAIN_CLOAK, 5);
+        // Harm Other I, and Drain Health Other I
+        for (effect, most, [whole, saved]) in [
+            (SpellEffect::Harm, 180, [[180, 0], [80, 0]]),
+            (SpellEffect::DrainHealth, 180, [[180, 90], [80, 40]]),
+        ] {
+            let known = temporary().into_iter();
+            let spell = known.into_iter().find(|it| it.effect == effect as u32);
+            let spell = SpellRecord {
+                least: most,
+                most,
+                share: 1.0,
+                returns: 0.5,
+                ..spell.unwrap()
+            };
+            let cast = Cast {
+                source: None,
+                spell,
+                effect,
+                pose: Pose::EATING,
+                power_ups: Vec::new(),
+                target: ARI,
+                held: None,
+                is_on_own_item: false,
+                worn: None,
+                skill: 0,
+                boost: 1.0,
+                blow: 1.0,
+                fizzles: false,
+                mana: 0,
+                mana_if_fizzled: 0,
+            };
+            let mut state = world.lock();
+            let mut drawn = |roll| state.drawn(roll, ARI + 1, &cast, [1000, 1000]);
+            assert_eq!(drawn(0.9), whole);
+            assert_eq!(drawn(0.0), saved);
         }
     }
 }

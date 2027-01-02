@@ -14,7 +14,9 @@
 //! each kill. Instead, `CharacterStats::item_experience` counts that, and a worn cloak knows what the
 //! count was when someone put it on.
 //!
-//! TODO: The effect doesn't do anything yet.
+//! How often the effect helps is our own estimate: see `chance`. What counts is what a hit would take
+//! after armor, shields and resistances, also if it's critical. It can save someone from dying, and
+//! works again right after it did.
 
 use asheron_rs::enums::{CoverageMask, EquipMask, EquipmentSet};
 
@@ -38,6 +40,10 @@ pub(crate) const USUAL_MAX_LEVEL: u32 = 1;
 
 /// No spells work on things that resist this much (ACE's `IsEnchantable`). All cloaks had it.
 pub(crate) const RESISTS_ALL: i32 = 9999;
+
+/// What one has gained that doesn't say so and can only get to level 1. Of those
+/// that monsters had left, 418 of 419 had this much, and 1,289 of 1,292 that can get further had none.
+const USUAL_EXPERIENCE: u64 = 750_000_000;
 
 /// Cloaked in Skill, which makes all skills better for a while.
 const CLOAKED_IN_SKILL: u16 = 5753;
@@ -67,6 +73,74 @@ impl Effect {
             Self::LessDamage => None,
         }
     }
+}
+
+/// What hurts someone who wears a cloak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Harm {
+    /// A weapon, an arrow, or what monsters have instead.
+    Hit,
+    /// A tick of the curses on them.
+    Curse,
+    /// A spell that takes health at once.
+    Spell,
+}
+
+/// How often an effect helps, for each level of the cloak and as much damage as its wearer's highest
+/// health.
+///
+/// This is OUR OWN ESTIMATE, as nobody knows retail's formula. In 103,153 captured hits on players
+/// whose cloak had a level, it predicts 229 effects, and there were 233. But two players account for
+/// 122 of these, and hits of 0.5 to 1% of someone's health made cloaks take damage away more often: 30
+/// times instead of 17. 407 ticks of curses had 12 effects, and it predicts 8.
+///
+/// ACE's (`Cloak.cs`, which says that it isn't retail's either) predicts about 1,425, and has a wait of
+/// 5 seconds between two. In the captures, there were five pairs within that, some in the same second.
+const CHANCE: f64 = 0.05;
+
+/// How much of that is left for a spell that takes health at once. This is OUR OWN ESTIMATE too, and it
+/// rests on only 3 effects, where `CHANCE` predicts 30 for 1,418 spells. All three are certain: the
+/// player read in the same moment that the spell did 0 points. Two were bolts and one an arc, all by
+/// monsters, which is too few to tell kinds of spells or casters apart. ACE has no such difference.
+const TAKES_FROM_SPELLS: f64 = 0.1;
+
+/// The same for cloaks that cast a spell: none did in 3,362 spells, where `CHANCE` predicts 58.
+const CASTS_AT_SPELLS: f64 = 0.0;
+
+/// How likely the effect of a cloak at this level helps against something that takes this share of its
+/// wearer's highest health.
+pub(crate) fn chance(effect: Effect, level: u32, harm: Harm, share: f64) -> f64 {
+    let left = match (harm, effect) {
+        (Harm::Hit | Harm::Curse, _) => 1.0,
+        (Harm::Spell, Effect::LessDamage) => TAKES_FROM_SPELLS,
+        (Harm::Spell, Effect::Spell(_)) => CASTS_AT_SPELLS,
+    };
+    CHANCE * f64::from(level) * share.clamp(0.0, 1.0) * left
+}
+
+/// How much damage a cloak takes away at most. In the captures, 120 of 122 were down to 0, and one
+/// was from 261 to 61.
+const TAKES_AWAY: u32 = 200;
+
+/// The same if another player did it. One in the captures was from 162 to 62, most likely by a player,
+/// and ACE has the same.
+const TAKES_AWAY_FROM_PLAYERS: u32 = 100;
+
+/// What a cloak leaves of this much damage.
+pub(crate) fn reduced(damage: u32, by_player: bool) -> u32 {
+    damage.saturating_sub(match by_player {
+        true => TAKES_AWAY_FROM_PLAYERS,
+        false => TAKES_AWAY,
+    })
+}
+
+/// How many of these points are still there if a cloak left only `left` of the `whole` damage: what the
+/// caster of a drain gains, for example, as that can't be what the target didn't lose.
+pub(crate) fn scaled(points: u32, left: u32, whole: u32) -> u32 {
+    if left >= whole {
+        return points;
+    }
+    (u64::from(points) * u64::from(left) / u64::from(whole)) as u32
 }
 
 /// What makes a cloak different from other clothes.
@@ -120,9 +194,14 @@ impl Cloak {
             _ => return None,
         };
         let own = stack.own.as_ref().map(Own::values);
+        let max_level = own.and_then(|it| it.max_level).unwrap_or(USUAL_MAX_LEVEL);
+        let usual = match max_level {
+            USUAL_MAX_LEVEL => USUAL_EXPERIENCE,
+            _ => 0,
+        };
         Some(Self {
-            max_level: own.and_then(|it| it.max_level).unwrap_or(USUAL_MAX_LEVEL),
-            experience: own.and_then(|it| it.item_experience).unwrap_or(0),
+            max_level,
+            experience: own.and_then(|it| it.item_experience).unwrap_or(usual),
             set: SkillSet::MeleeDefense,
             effect,
         })
@@ -228,6 +307,41 @@ mod tests {
         assert_eq!(classes, [PLAIN_CLOAK, CHEVRON_CLOAK]);
         assert!(cloaks.iter().all(|it| !it.is_vestment()));
         assert!(others.iter().any(|it| it.is_vestment()));
+    }
+
+    #[test]
+    fn the_chance_grows_with_the_level_and_the_damage() {
+        let casts = Effect::Spell(CLOAKED_IN_SKILL);
+        for (effect, level, harm, share, expected) in [
+            (casts, 0, Harm::Hit, 1.0, 0.0),
+            (casts, 1, Harm::Hit, 0.1, 0.005),
+            (casts, 5, Harm::Hit, 0.1, 0.025),
+            (casts, 5, Harm::Hit, 1.0, 0.25),
+            (casts, 5, Harm::Hit, 7.0, 0.25),
+            (casts, 5, Harm::Curse, 0.1, 0.025),
+            (casts, 5, Harm::Spell, 1.0, 0.0),
+            (Effect::LessDamage, 3, Harm::Hit, 0.1, 0.015),
+            (Effect::LessDamage, 3, Harm::Curse, 0.1, 0.015),
+            (Effect::LessDamage, 3, Harm::Spell, 0.1, 0.0015),
+        ] {
+            let chance = chance(effect, level, harm, share);
+            assert!((chance - expected).abs() < 1e-12, "{chance} {expected}");
+        }
+    }
+
+    /// All of these are from the captures, but for the last one.
+    #[test]
+    fn a_cloak_takes_a_lot_of_damage_away_but_not_all() {
+        assert_eq!([120, 187, 261].map(|it| reduced(it, false)), [0, 0, 61]);
+        assert_eq!([162, 99].map(|it| reduced(it, true)), [62, 0]);
+    }
+
+    #[test]
+    fn a_drain_gives_its_caster_no_more_than_it_takes() {
+        assert_eq!(scaled(90, 180, 180), 90);
+        assert_eq!(scaled(90, 80, 180), 40);
+        assert_eq!(scaled(90, 0, 180), 0);
+        assert_eq!(scaled(5, 0, 0), 5);
     }
 
     #[test]

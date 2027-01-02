@@ -210,7 +210,7 @@ World's number, which fits 833 uses in the captures.
   all is from ACE (A). All numbers are in [Cloaks as loot, later](mechanics.md#cloaks-as-loot-later).
 - **Data:** the rolls are there already, as 1% of magic items, and leave nothing. Cloaks also need values of their own for their set
   and effect, if more than the two examples come.
-- **Changes:** the vendor in Holtburg, who sells cloaks until then, stops doing so.
+- **Changes:** Shopkeeper Renald the Elder, who sells cloaks until then, stops doing so.
 - **Decided on 2026-12-31:** not yet, but it's wanted. What's missing is also in [`left-out.md`](left-out.md#loot).
 - **To decide:** what a roll for a Shroud of Darkness or a ring leaves, as the server has neither. *Recommended: nothing, as
   for other missing spells.*

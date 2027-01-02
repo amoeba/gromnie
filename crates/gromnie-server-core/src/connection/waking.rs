@@ -55,6 +55,7 @@ impl Connection {
         let actions = actions.chain(altering);
         let actions = actions.chain(errand).chain(earned);
         let actions = actions.chain(self.raises_cloak_in(now));
+        let actions = actions.chain(self.weaves_in(now));
         let actions = actions.chain(self.reads_spells_in(now));
         let actions = actions
             .chain(enchantment)
@@ -124,6 +125,7 @@ impl Connection {
         outputs.extend(self.repeat_mana());
         outputs.extend(self.shoot().await);
         outputs.extend(self.go_on_with_bolts().await);
+        outputs.extend(self.weave().await);
         outputs.extend(self.receive_services().await);
         outputs.extend(self.leave_corpse().await);
         let now = (self.now_fn)();

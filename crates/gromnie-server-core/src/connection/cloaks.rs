@@ -5,11 +5,14 @@
 
 use std::time::Duration;
 
+use asheron_rs::enums::ChatFragmentType;
+
 use super::Connection;
 use super::hand_ins::Talk;
 use super::kills::RETRY_AFTER;
 use super::waking::time_left;
-use crate::world::{ItemSpells, Risen};
+use crate::spells::SpellRecord;
+use crate::world::{ItemSpells, Presence, Risen};
 
 /// `AetheriaLevelUp` in ACE's `PlayScript`, and how strong it was every time.
 const LEVEL_UP: (i32, f32) = (0xA1, 1.0);
@@ -69,6 +72,68 @@ impl Connection {
         let (mut outputs, spells) = self.raise_cloak(0).await;
         outputs.extend(self.begin_risen(spells).await);
         outputs
+    }
+
+    /// How long until the character's cloak casts a spell on them. That's at once, unless it
+    /// couldn't be stored.
+    pub(super) fn weaves_in(&self, now: f64) -> Option<Duration> {
+        if self.logging_off.is_some() || !self.presence.as_ref()?.weaves() {
+            return None;
+        }
+        let waits_until = self.weaving_waits_until;
+        Some(waits_until.map_or(Duration::ZERO, |at| time_left(at, now, RETRY_AFTER)))
+    }
+
+    /// The character's cloak casts a spell on them, if it's time for that. In the captures, the spell
+    /// was the first thing that the player heard of the hit, but here it has to be stored first.
+    pub(super) async fn weave(&mut self) -> Vec<Vec<u8>> {
+        if !self.presence.as_ref().is_some_and(Presence::weaves) {
+            // The spell that this waited for is gone, as the character died.
+            self.weaving_waits_until = None;
+            return Vec::new();
+        }
+        if self.weaves_in((self.now_fn)()) != Some(Duration::ZERO) {
+            return Vec::new();
+        }
+        self.weaving_waits_until = None;
+        let Some(number) = self.presence.as_ref().and_then(Presence::take_woven) else {
+            return Vec::new();
+        };
+        let world = self.world.clone();
+        let (spell, begun) = match world.spell(&*self.store, number).await {
+            Ok(Some(spell)) => {
+                let begun = self.enchant(&spell).await;
+                (spell, begun)
+            }
+            Ok(None) => return Vec::new(),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR spells: {err}"));
+                (SpellRecord::default(), None)
+            }
+        };
+        let Some((begun, _)) = begun else {
+            self.weaving_waits_until = Some((self.now_fn)() + RETRY_AFTER);
+            if let Some(presence) = &self.presence {
+                presence.weave_later(number);
+            }
+            return Vec::new();
+        };
+        // They read about the hit first.
+        let mut outputs = self.drain_mailbox();
+        outputs.extend(begun);
+        let (id, name) = self.actor_identity();
+        let text = format!("The cloak of {name} weaves the magic of {}!", spell.name);
+        let (script, speed) = (spell.script as i32, spell.intensity());
+        outputs.extend(self.build_script(id, script, speed));
+        outputs.extend(self.build_weaving(&text));
+        if let Some(presence) = &self.presence {
+            presence.show_weaving((script, speed), text);
+        }
+        outputs
+    }
+
+    pub(super) fn build_weaving(&mut self, text: &str) -> Vec<Vec<u8>> {
+        self.build_typed_textbox_string(text, ChatFragmentType::Spellcasting)
     }
 
     /// The new spell works from now on, which everyone near can see.

@@ -533,6 +533,8 @@ struct Session {
     is_slow: bool,
     /// The curses that the player threw and that hit, which its connection hasn't seen to yet.
     landed_curses: Vec<flights::LandedCurse>,
+    /// The spell that the character's cloak casts now, which its connection hasn't seen to yet.
+    woven: Option<u16>,
     /// The school of the last spell that worked, and when it did.
     last_school: Option<(u32, f64)>,
     /// What the character is doing to a monster.
@@ -942,6 +944,7 @@ impl World {
                 customer: token,
                 is_slow: false,
                 landed_curses: Vec::new(),
+                woven: None,
                 last_school: None,
                 attack: None,
                 swung_at: f64::NEG_INFINITY,

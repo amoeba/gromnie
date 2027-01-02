@@ -189,6 +189,8 @@ pub struct Connection {
     earning_waits_until: f64,
     /// When to try again to tell the player that their cloak reached a level.
     raising_waits_until: Option<f64>,
+    /// When to try again to store the spell that their cloak casts.
+    weaving_waits_until: Option<f64>,
     /// What the character wears whose spells couldn't be read when it came back.
     unread: Option<item_spells::Unread>,
     /// The account's place among those that are logged in.
@@ -240,6 +242,7 @@ impl Connection {
             turning: None,
             earning_waits_until: 0.0,
             raising_waits_until: None,
+            weaving_waits_until: None,
             unread: None,
             login: None,
             trusts_sender: false,

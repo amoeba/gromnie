@@ -58,6 +58,14 @@ impl Change {
         self.kind().contains(SKILL)
     }
 
+    /// The same for all skills at once.
+    pub(crate) fn is_of_all_skills(&self) -> bool {
+        const SKILLS: EnchantmentTypeFlags = EnchantmentTypeFlags::SKILL
+            .union(EnchantmentTypeFlags::MULTIPLE_STAT)
+            .union(EnchantmentTypeFlags::ADDITIVE);
+        self.kind().contains(SKILLS)
+    }
+
     /// The same for an attribute.
     pub(crate) fn is_of_attribute(&self) -> bool {
         const ATTRIBUTE: EnchantmentTypeFlags = EnchantmentTypeFlags::ATTRIBUTE
@@ -687,7 +695,7 @@ impl Enchantments {
 
     /// How good someone is at a skill who has this many points without enchantments.
     pub(crate) fn skill(&self, id: u32, points: u32) -> u32 {
-        let more = self.sum(|it| it.is_of_skill() && it.key == id);
+        let more = self.sum(|it| it.is_of_skill() && it.key == id || it.is_of_all_skills());
         let level = i64::from(self.after_vitae(points)) + more;
         u32::try_from(level.max(0)).unwrap_or(u32::MAX)
     }
@@ -1262,6 +1270,24 @@ mod tests {
         hardest.points = f32::MAX;
         enchantments.add(cast(&hardest, 2, 0));
         assert_eq!(enchantments.lock(u32::MAX), u32::MAX);
+    }
+
+    /// In the captures, it added to what other spells did.
+    #[test]
+    fn a_cloak_can_make_all_skills_better() {
+        let skills = temporary().into_iter().find(|it| it.id == 5753).unwrap();
+        let mut enchantments = Enchantments::default();
+        enchantments.add(cast(&invulnerability(), 1, 0));
+        enchantments.add(cast(&skills, 1, 0));
+        assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 130);
+        assert_eq!(enchantments.skill(MELEE_DEFENSE + 1, 100), 120);
+        // In the captures, it began anew as the second layer, and ended only once.
+        let (again, _) = enchantments.add(cast(&skills, 1, 5));
+        assert_eq!((again.layer, again.until), (2, Some(25)));
+        assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 130, "only once");
+        let ended = enchantments.expire_by(25, 25.0);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110);
     }
 
     #[test]

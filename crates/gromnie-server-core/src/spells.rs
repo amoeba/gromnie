@@ -666,10 +666,10 @@ impl Spellbook {
 /// `items::definitions`. The dispels are at levels VII and VIII, except for the three
 /// that only vendors cast. The ties and recalls have no level in their names, but take
 /// what those of level III take. Those that summon portals at levels I, II and III take what others
-/// of levels IV, V and VI take. The five weaves at the end are those of cloaks.
+/// of levels IV, V and VI take. Only cloaks have the last six.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 122] {
+pub fn temporary() -> [SpellRecord; 123] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -815,6 +815,7 @@ pub fn temporary() -> [SpellRecord; 122] {
         (5696, "Weave of Invulnerability IV", Creature, Trained),
         // That is its name, as in the captures too, 20 of 20 times.
         (5697, "Weave of the Invulnerability V", Creature, Trained),
+        (5753, "Cloaked in Skill", Creature, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -1399,6 +1400,21 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 ..spell
             }
         }
+        // Only cloaks cast it, and only on their wearer. It's all from the captured enchantments.
+        5753 => SpellRecord {
+            scarab: 6,
+            script: SKILL_UP_YELLOW,
+            power: 1,
+            category: SpellCategory::CloakAllSkillRaising as u16,
+            lasts: 20,
+            stat: (EnchantmentTypeFlags::SKILL
+                | EnchantmentTypeFlags::MULTIPLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            points: 20.0,
+            ..spell
+        },
         // Only gems cast these two. They have no gesture, so no player can.
         2393 => SpellRecord {
             effect: EnchantSelf as u32,

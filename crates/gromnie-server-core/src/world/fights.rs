@@ -140,6 +140,11 @@ pub(crate) enum Fight {
         name: String,
         text: String,
     },
+    /// The cloak of someone near casts a spell, and everyone reads this.
+    Weaves {
+        by: u32,
+        text: String,
+    },
     /// A spell has this effect on something or someone.
     Effect {
         on: u32,
@@ -348,6 +353,7 @@ impl Fight {
             Self::Struck { target, .. }
             | Self::Health { target, .. }
             | Self::Words { by: target, .. }
+            | Self::Weaves { by: target, .. }
             | Self::Effect { on: target, .. }
             | Self::Shielded(target) => {
                 let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
