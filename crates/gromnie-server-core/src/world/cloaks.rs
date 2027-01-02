@@ -1,8 +1,11 @@
 //! The cloaks that players wear, which gain what these earn: see `crate::cloaks`.
 
-use super::{Presence, Session, World};
-use crate::cloaks::Cloak;
+use super::examine::roll;
+use super::fights::Fight;
+use super::{Presence, Session, State, World};
+use crate::cloaks::{self, Cloak, Effect, Harm};
 use crate::items::{Item, Stack};
+use crate::store::{FIRST_CHARACTER_ID, LAST_CHARACTER_ID};
 
 /// The cloak that someone wears.
 #[derive(Clone, Debug)]
@@ -55,6 +58,71 @@ impl Session {
     }
 }
 
+impl Session {
+    /// What the cloak does against this much damage, if the roll is good enough. Only the level
+    /// counts that the player knows about.
+    fn cloak_helps(&self, harm: Harm, damage: u32, roll: f64) -> Option<Effect> {
+        let cloak = self.cloak.as_ref()?;
+        let effect = Cloak::of(&cloak.item.stack)?.effect;
+        let share = f64::from(damage) / f64::from(self.health().1.max(1));
+        (roll < cloaks::chance(effect, cloak.told, harm, share)).then_some(effect)
+    }
+}
+
+impl State {
+    /// How much of this damage is left for a player whose cloak may take some away. Then they read
+    /// that first. `target` doesn't have to be a player.
+    pub(super) fn soften(&mut self, harm: Harm, by: u32, target: u32, damage: u32) -> u32 {
+        self.soften_by(roll(), harm, by, target, (damage, damage))
+    }
+
+    /// The same for the curses on a player. `damage` is how much they would take with and without the
+    /// player's resistance. The cloak takes from the latter, which is also what they read.
+    pub(super) fn soften_curses(
+        &mut self,
+        roll: f64,
+        by: u32,
+        target: u32,
+        damage: (u32, u32),
+    ) -> u32 {
+        self.soften_by(roll, Harm::Curse, by, target, damage)
+    }
+
+    fn soften_by(
+        &mut self,
+        roll: f64,
+        harm: Harm,
+        by: u32,
+        target: u32,
+        (taken, damage): (u32, u32),
+    ) -> u32 {
+        let helps = self.sessions.get(&target);
+        let helps = helps.and_then(|it| it.cloak_helps(harm, taken, roll));
+        if helps != Some(Effect::LessDamage) {
+            return damage;
+        }
+        let is_player = (FIRST_CHARACTER_ID..=LAST_CHARACTER_ID).contains(&by);
+        let left = cloaks::reduced(damage, is_player);
+        let text = format!("Your cloak reduced the damage from {damage} down to {left}!");
+        self.tell_target(target, text);
+        left
+    }
+
+    /// A player lived through this much damage, and their cloak may cast its spell. Their connection
+    /// does the rest, as that has to be stored.
+    pub(super) fn weave(&mut self, harm: Harm, target: u32, damage: u32) {
+        self.weave_by(roll(), harm, target, damage);
+    }
+
+    fn weave_by(&mut self, roll: f64, harm: Harm, target: u32, damage: u32) {
+        if let Some(session) = self.sessions.get_mut(&target)
+            && let Some(Effect::Spell(spell)) = session.cloak_helps(harm, damage, roll)
+        {
+            session.woven = Some(spell);
+        }
+    }
+}
+
 impl World {
     /// How much this character has earned that counts for its cloak, also if that isn't stored yet:
     /// then it's sure to be later, and the cloak can be elsewhere by then. `stored` is what its stats
@@ -103,6 +171,41 @@ impl Presence {
         true
     }
 
+    /// Whether the character's cloak casts a spell that `take_woven` hasn't returned yet.
+    pub(crate) fn weaves(&self) -> bool {
+        let state = self.world();
+        let session = state
+            .as_ref()
+            .and_then(|it| it.sessions.get(&self.character));
+        session.is_some_and(|it| it.woven.is_some())
+    }
+
+    /// The spell that the character's cloak casts now.
+    pub(crate) fn take_woven(&self) -> Option<u16> {
+        let mut state = self.world()?;
+        state.sessions.get_mut(&self.character)?.woven.take()
+    }
+
+    /// Show everyone else near that the character's cloak cast a spell, which looks like this. Its
+    /// own client is told by its connection.
+    pub(crate) fn show_weaving(&self, (script, speed): (i32, f32), text: String) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let by = self.character;
+        let Some(here) = state.place_of(by) else {
+            return;
+        };
+        let effect = Fight::Effect {
+            on: by,
+            script,
+            speed,
+        };
+        for fight in [effect, Fight::Weaves { by, text }] {
+            state.show_fight(&here, Some(by), &fight);
+        }
+    }
+
     pub(crate) fn wears_cloak(&self, id: u32) -> bool {
         let state = self.world();
         let session = state
@@ -110,5 +213,114 @@ impl Presence {
             .and_then(|it| it.sessions.get(&self.character));
         let cloak = session.and_then(|it| it.cloak.as_ref());
         cloak.is_some_and(|it| it.id() == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::items::WORN;
+    use crate::items::definitions::{self, CHEVRON_CLOAK, PLAIN_CLOAK};
+    use crate::store::Played;
+
+    const ARI: u32 = FIRST_CHARACTER_ID;
+    const BO: u32 = ARI + 1;
+    const MONSTER: u32 = 0x8000_0001;
+
+    /// Ari can have 1,000 health and wears such a cloak.
+    fn cloaked(class: u32, level: u32) -> (Arc<World>, Presence) {
+        let world = Arc::new(World::new());
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(ARI, "Ari", &stats);
+        let setup = CharacterSetup::default();
+        let ari = world.enter(0.0, fellow, setup, "a".into(), stats, Played::default());
+        ari.wear_cloak(class, level);
+        let mut state = world.lock();
+        let session = state.sessions.get_mut(&ARI).unwrap();
+        session.details.traits.max_vitals[0] = 1000;
+        drop(state);
+        (world, ari)
+    }
+
+    impl Presence {
+        /// Put a cloak on that has this level, without storing it.
+        pub(in crate::world) fn wear_cloak(&self, class: u32, level: u32) {
+            let known = definitions::by_class(definitions::temporary());
+            let stack = Stack::new((*known[&class]).clone(), 1).unwrap();
+            let mut state = self.world().unwrap();
+            let session = state.sessions.get_mut(&self.character).unwrap();
+            session.cloak = Some(WornCloak {
+                item: Item {
+                    id: 1,
+                    stack,
+                    container: WORN,
+                    place: cloaks::SLOT.bits(),
+                },
+                told: level,
+            });
+        }
+    }
+
+    fn texts(world: &World) -> Vec<String> {
+        let mut state = world.lock();
+        let fights = std::mem::take(&mut state.sessions.get_mut(&ARI).unwrap().fights);
+        let texts = fights.into_iter().filter_map(|it| match it {
+            Fight::Magic(text) => Some(text),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    #[test]
+    fn a_cloak_takes_less_from_players_than_from_monsters() {
+        let (world, _ari) = cloaked(PLAIN_CLOAK, 5);
+        // 162 of 1,000 at level 5 is 4.05%.
+        let soften = |roll, by| {
+            let mut state = world.lock();
+            state.soften_by(roll, Harm::Hit, by, ARI, (162, 162))
+        };
+        assert_eq!(soften(0.0406, BO), 162);
+        assert_eq!(texts(&world), [""; 0]);
+        assert_eq!(soften(0.0404, BO), 62);
+        assert_eq!(
+            texts(&world),
+            ["Your cloak reduced the damage from 162 down to 62!"]
+        );
+        assert_eq!(soften(0.0404, MONSTER), 0);
+        assert!(world.lock().sessions[&ARI].woven.is_none());
+    }
+
+    #[test]
+    fn a_cloak_casts_its_spell_but_not_at_spells() {
+        let (world, ari) = cloaked(CHEVRON_CLOAK, 5);
+        let weave = |roll, harm| {
+            world.lock().weave_by(roll, harm, ARI, 400);
+            ari.take_woven()
+        };
+        assert_eq!(weave(0.101, Harm::Hit), None);
+        assert_eq!(weave(0.099, Harm::Hit), Some(5753));
+        assert_eq!(weave(0.099, Harm::Curse), Some(5753));
+        assert_eq!(weave(0.0, Harm::Spell), None);
+        let whole = (400, 400);
+        let left = world.lock().soften_by(0.0, Harm::Hit, MONSTER, ARI, whole);
+        assert_eq!(left, 400);
+    }
+
+    #[test]
+    fn a_cloak_without_a_level_does_nothing() {
+        for class in [PLAIN_CLOAK, CHEVRON_CLOAK] {
+            let (world, ari) = cloaked(class, 0);
+            let mut state = world.lock();
+            let damage = (900, 900);
+            assert_eq!(state.soften_by(0.0, Harm::Hit, MONSTER, ARI, damage), 900);
+            state.weave_by(0.0, Harm::Hit, ARI, 900);
+            drop(state);
+            assert!(!ari.weaves());
+        }
     }
 }

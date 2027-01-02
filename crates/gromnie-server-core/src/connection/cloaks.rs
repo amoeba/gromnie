@@ -5,11 +5,13 @@
 
 use std::time::Duration;
 
+use asheron_rs::enums::ChatFragmentType;
+
 use super::Connection;
 use super::hand_ins::Talk;
 use super::kills::RETRY_AFTER;
 use super::waking::time_left;
-use crate::world::{ItemSpells, Risen};
+use crate::world::{ItemSpells, Presence, Risen};
 
 /// `AetheriaLevelUp` in ACE's `PlayScript`, and how strong it was every time.
 const LEVEL_UP: (i32, f32) = (0xA1, 1.0);
@@ -69,6 +71,46 @@ impl Connection {
         let (mut outputs, spells) = self.raise_cloak(0).await;
         outputs.extend(self.begin_risen(spells).await);
         outputs
+    }
+
+    /// The character's cloak casts a spell on them, if it's time for that. In the captures, the spell
+    /// was the first thing that the player heard of the hit, but here it has to be stored first.
+    pub(super) async fn weave(&mut self) -> Vec<Vec<u8>> {
+        let Some(spell) = self.presence.as_ref().and_then(Presence::take_woven) else {
+            return Vec::new();
+        };
+        let is_falling = self.presence.as_ref().is_some_and(Presence::is_falling);
+        if self.logging_off.is_some() || is_falling {
+            return Vec::new();
+        }
+        let world = self.world.clone();
+        let spell = match world.spell(&*self.store, spell).await {
+            Ok(Some(spell)) => spell,
+            Ok(None) => return Vec::new(),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR spells: {err}"));
+                return Vec::new();
+            }
+        };
+        let Some((begun, _)) = self.enchant(&spell).await else {
+            return Vec::new();
+        };
+        // They read about the hit first.
+        let mut outputs = self.drain_mailbox();
+        outputs.extend(begun);
+        let (id, name) = self.actor_identity();
+        let text = format!("The cloak of {name} weaves the magic of {}!", spell.name);
+        let (script, speed) = (spell.script as i32, spell.intensity());
+        outputs.extend(self.build_script(id, script, speed));
+        outputs.extend(self.build_weaving(&text));
+        if let Some(presence) = &self.presence {
+            presence.show_weaving((script, speed), text);
+        }
+        outputs
+    }
+
+    pub(super) fn build_weaving(&mut self, text: &str) -> Vec<Vec<u8>> {
+        self.build_typed_textbox_string(text, ChatFragmentType::Spellcasting)
     }
 
     /// The new spell works from now on, which everyone near can see.

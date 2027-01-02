@@ -13,6 +13,7 @@ use super::player_deaths::Blow;
 use super::shots::Shot;
 use super::{Presence, State};
 use crate::bolts::{Bolt, Build, HUMAN, Path, Spread, path};
+use crate::cloaks::Harm;
 use crate::combat::{NETHER, splatter};
 use crate::enchantments::Standing;
 use crate::items::{Definition, LAST_ITEM_ID};
@@ -363,6 +364,7 @@ impl State {
         } else {
             spell.damage_by_monster(roll(), extra, rating, resistance)
         };
+        let damage = self.soften(Harm::Spell, by, target, damage);
         // Whatever the spell was, the effect was in the middle, at this speed.
         let blood = Fight::Effect {
             on: target,
@@ -380,7 +382,7 @@ impl State {
         let critical = if is_critical { "Critical hit! " } else { "" };
         let rest = format!("for {damage} points with {}.", throw.spell.name);
         let (_, kill) = self.strike_with_magic(now, target, damage, &blow, |_| {
-            format!("{critical}{caster} {theirs} you {rest}")
+            Some(format!("{critical}{caster} {theirs} you {rest}"))
         });
         let news = kill.map_or_else(
             || Fight::Magic(format!("{critical}You {own} {name} {rest}")),
@@ -469,6 +471,7 @@ mod tests {
     use crate::combat::USUAL_BLOW;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
+    use crate::items::definitions::PLAIN_CLOAK;
     use crate::killers::KillerStatus;
     use crate::skills::ENDURANCE;
     use crate::spells::temporary;
@@ -563,6 +566,58 @@ mod tests {
     /// What a player, who may be logging off, loses to many bolts of a monster, if the spell does
     /// this much.
     async fn bolts_of_a_monster(least: u32, most: u32, leaves: bool) -> BTreeSet<u32> {
+        let (world, player, throw) = aimed_at_ari(least, most).await;
+        if leaves {
+            player.log_off(0.0).unwrap();
+        }
+        let mut state = world.lock();
+        let health = |state: &State| state.sessions[&1].details.traits.vitals[0];
+        let mut taken = BTreeSet::new();
+        for _ in 0..500 {
+            let before = health(&state);
+            state.hit(0.0, &throw, &Position::HOLTBURG);
+            taken.insert(before - health(&state));
+        }
+        taken
+    }
+
+    /// In the captures, players also read about a bolt of which their cloak left nothing.
+    #[tokio::test]
+    async fn a_cloak_can_take_all_of_a_bolt() {
+        let (world, player, throw) = aimed_at_ari(150, 150).await;
+        player.wear_cloak(PLAIN_CLOAK, 5);
+        let mut state = world.lock();
+        // Then the chance is 2.5%.
+        state
+            .sessions
+            .get_mut(&1)
+            .unwrap()
+            .details
+            .traits
+            .max_vitals[0] = 150;
+        let texts = (0..2000).find_map(|_| {
+            state.hit(0.0, &throw, &Position::HOLTBURG);
+            let ari = state.sessions.get_mut(&1).unwrap();
+            let texts = std::mem::take(&mut ari.fights).into_iter();
+            let texts = texts.filter_map(|it| match it {
+                Fight::Magic(text) => Some(text),
+                _ => None,
+            });
+            let texts: Vec<String> = texts.collect();
+            (texts.len() > 1 && !texts[1].starts_with("Critical")).then_some(texts)
+        });
+        let [cloak, bolt] = &texts.expect("it takes some away")[..] else {
+            panic!("two texts");
+        };
+        assert!(cloak.ends_with("down to 0!"), "{cloak}");
+        assert_eq!(
+            bolt,
+            "Drudge Skulker singes you for 0 points with Flame Bolt I."
+        );
+    }
+
+    /// Ari, and a bolt of a monster that always hits them.
+    async fn aimed_at_ari(least: u32, most: u32) -> (Arc<World>, Presence, Throw) {
         let [mut drudge, ..] = crate::monsters::temporary();
         let start = Position::HOLTBURG;
         drudge.cell = start.cell;
@@ -579,9 +634,6 @@ mod tests {
         let setup = CharacterSetup::default();
         let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
         player.finish_loading(0.0);
-        if leaves {
-            player.log_off(0.0).unwrap();
-        }
         let spell = temporary().into_iter().find(|it| it.id == 27).unwrap();
         let throw = Throw {
             by,
@@ -596,15 +648,7 @@ mod tests {
             boost: 1.0,
             blow: USUAL_BLOW,
         };
-        let mut state = world.lock();
-        let health = |state: &State| state.sessions[&1].details.traits.vitals[0];
-        let mut taken = BTreeSet::new();
-        for _ in 0..500 {
-            let before = health(&state);
-            state.hit(0.0, &throw, &start);
-            taken.insert(before - health(&state));
-        }
-        taken
+        (world, player, throw)
     }
 
     /// As in ACE, they have no damage rating of their own, and what they do is rounded once.

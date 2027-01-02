@@ -107,7 +107,7 @@ NPCs that ask with yes or no use `CharacterConfirmationRequest`, `CharacterConfi
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Cloaks use the same, `ItemAppraise` and
 `ItemSetAppraiseInfo`, and `CommunicationTextboxString`, `MagicUpdateEnchantment`, `MagicDispelEnchantment` and
-`EffectsPlayScriptType` for their levels and the spells of their sets. Changing skills and attributes uses `InventoryUseEvent`,
+`EffectsPlayScriptType` for their levels, the spells of their sets and their effects, and `MagicRemoveEnchantment` when Cloaked in Skill ends. Changing skills and attributes uses `InventoryUseEvent`,
 `CharacterConfirmationRequest` and `CharacterConfirmationResponse` with the types `AlterSkill` and `AlterAttribute`,
 `CharacterConfirmationDone` and `CommunicationTextboxString` if nobody answers, `QualitiesPrivateUpdateSkill`,
 `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateInt`, `QualitiesPrivateUpdateInt64`, `CommunicationWeenieErrorWithString`,

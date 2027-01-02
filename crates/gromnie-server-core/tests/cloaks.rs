@@ -18,8 +18,6 @@ use gromnie_server_core::looks::clothing::Clothing;
 use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::store::{MemoryStore, Store};
 
-const CHEVRON_CLOAK: u32 = 44850;
-
 /// What retail told clients about a Cloak of highest level 1 that someone had in a pack, without
 /// the IDs of both, and when someone examined it. It had another set, so that number is the one of
 /// Melee Defense here.

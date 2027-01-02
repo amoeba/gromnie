@@ -14,9 +14,11 @@
 
 use std::collections::BTreeMap;
 
+use super::examine::roll;
 use super::fights::Fight;
 use super::healing::HEALTH;
 use super::{Session, State};
+use crate::cloaks::Harm;
 use crate::combat::NETHER;
 use crate::killers::KillerStatus;
 use crate::spells::HEALTH_DOWN_VOID;
@@ -124,7 +126,7 @@ impl State {
     }
 
     fn tick(&mut self, now: f64, tick: Tick) {
-        let Tick { target, curses } = tick;
+        let Tick { target, mut curses } = tick;
         let is_player = self.sessions.contains_key(&target);
         let is_falling = self.sessions.get(&target).is_some_and(Session::is_falling);
         if is_falling || self.is_shielded(target) {
@@ -133,6 +135,9 @@ impl State {
         let Some(there) = self.place_of(target) else {
             return;
         };
+        if is_player {
+            self.soften_tick(roll(), target, &mut curses);
+        }
         // Everyone's share is a whole number, and they add up to what the target loses.
         let mut whole = 0.0;
         let shares = curses.into_iter().map(|(by, points)| {
@@ -158,6 +163,28 @@ impl State {
             speed: INTENSITY,
         };
         self.show_fight(&there, None, &seen);
+    }
+
+    /// The cloak of a player may take something from a tick.
+    fn soften_tick(&mut self, roll: f64, target: u32, curses: &mut [(u32, f32)]) {
+        let Some(session) = self.sessions.get(&target) else {
+            return;
+        };
+        let total: f32 = curses.iter().map(|(_, points)| points).sum();
+        let whole = (total / session.resistance(NETHER)).round() as u32;
+        // TODO: No capture shows how much that is if only some of the curses are those of players.
+        // Here, it's as much as if all were.
+        let players = FIRST_CHARACTER_ID..=LAST_CHARACTER_ID;
+        let by_player = curses.iter().find(|(by, _)| players.contains(by));
+        let Some((by, _)) = by_player.or(curses.first()) else {
+            return;
+        };
+        let left = self.soften_curses(roll, *by, target, (total.round() as u32, whole));
+        if left < whole {
+            for (_, points) in curses {
+                *points = *points * left as f32 / whole as f32;
+            }
+        }
     }
 
     fn take_from_player(&mut self, now: f64, target: u32, shares: &[(u32, u32)]) {
@@ -191,6 +218,7 @@ impl State {
             session.tell_own(Fight::OwnVital(HEALTH, health));
         }
         self.tell_target(target, text);
+        self.weave(Harm::Curse, target, total);
     }
 }
 
@@ -205,6 +233,7 @@ mod tests {
     use crate::enchantments::Enchantment;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
+    use crate::items::definitions::{CHEVRON_CLOAK, PLAIN_CLOAK};
     use crate::spells::{SpellRecord, temporary as spells};
     use crate::stamps::Stamp;
     use crate::store::{MemoryStore, Played};
@@ -274,6 +303,39 @@ mod tests {
         let (world, _players) = cursed(1000.0, 50_000);
         assert_eq!(lost(&world, 4.9), 0);
         assert_eq!(lost(&world, 5.0), 1125);
+    }
+
+    /// This tick is from the captures: the player was told of 261 down to 61, and of 31.
+    #[test]
+    fn a_cloak_takes_from_a_tick_what_it_would_be_without_resistance() {
+        let (world, players) = cursed(0.0, 50_000);
+        players[0].wear_cloak(PLAIN_CLOAK, 5);
+        let mut state = world.lock();
+        let mut curses = [(7, 130.5)];
+        state.soften_tick(0.9, ARI, &mut curses);
+        assert_eq!(curses, [(7, 130.5)]);
+        state.soften_tick(0.0, ARI, &mut curses);
+        assert_eq!(curses, [(7, 30.5)]);
+        // Between players, it's 100.
+        let mut curses = [(7, 30.5), (BO, 100.0)];
+        state.soften_tick(0.0, ARI, &mut curses);
+        let total: f32 = curses.iter().map(|it| it.1).sum();
+        assert!((total - 80.5).abs() < 1e-4, "{total}");
+    }
+
+    #[test]
+    fn a_tick_can_have_a_cloak_cast_its_spell() {
+        let (world, players) = cursed(1000.0, 50_000_000);
+        players[0].wear_cloak(CHEVRON_CLOAK, 5);
+        let casts = (1..5000).any(|beat| {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&ARI).unwrap();
+            session.details.traits.max_vitals[HEALTH] = 1000;
+            state.take_from_player(f64::from(beat), ARI, &[(BO, 900)]);
+            drop(state);
+            players[0].take_woven() == Some(5753)
+        });
+        assert!(casts);
     }
 
     #[test]

@@ -25,6 +25,7 @@ use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
 use crate::bows::Launcher;
+use crate::cloaks::Harm;
 use crate::combat::{
     MONSTER_POWER, UNARMED_TIME, USUAL_BLOW, blood, cry, pick, strength_factor, swing_speed,
 };
@@ -454,7 +455,11 @@ impl State {
 
     /// Hit a player, whom that can kill. Everyone near sees it, and those who fight
     /// read about it. If the attacker is a player, that's them too.
-    pub(super) fn strike_player(&mut self, now: f64, target: u32, blow: &Blow, hit: Hit) {
+    pub(super) fn strike_player(&mut self, now: f64, target: u32, blow: &Blow, mut hit: Hit) {
+        let whole = hit.damage;
+        hit.damage = self.soften(Harm::Hit, blow.by, target, whole);
+        // In the captures, there was only the sound of the hit when nothing was left.
+        hit.unresisted = hit.unresisted.saturating_sub(whole - hit.damage);
         let Some(session) = self.sessions.get(&target) else {
             return;
         };
@@ -489,6 +494,7 @@ impl State {
                     is_critical,
                 });
             }
+            self.weave(Harm::Hit, target, damage);
         }
         let struck = Fight::Struck {
             target,

@@ -785,9 +785,12 @@ mod tests {
         assert_eq!(new.grown(70), None, "nobody wears it");
         let text = |stack: &Stack| stack.own_text().unwrap().to_string();
         let worn = new.begin_to_grow(50).unwrap();
-        assert_eq!(text(&worn), "item_experience=0;since_experience=50");
+        assert_eq!(text(&worn), "item_experience=750000000;since_experience=50");
         let later = worn.grown(70).unwrap();
-        assert_eq!(text(&later), "item_experience=20;since_experience=70");
+        assert_eq!(
+            text(&later),
+            "item_experience=750000020;since_experience=70"
+        );
         // It doesn't matter how often that's counted.
         let latest = worn.grown(1_000).unwrap();
         assert_eq!(later.grown(1_000).unwrap(), latest);

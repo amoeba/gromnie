@@ -254,6 +254,9 @@ async fn renald_sells_all_sorts_of_things() {
             (513, "Plain Lockpick", 200),
             (545, "Reliable Lockpick", 400),
             (20646, "Ust", 10),
+            // He had none of these of his own in the captures.
+            (44840, "Cloak", 49),
+            (44850, "Chevron Cloak", 45),
         ]
     );
     let greeting: CommunicationHearDirectSpeech = read(&events(&received, TOLD)[0]);

@@ -16,7 +16,8 @@ use serde::Deserialize;
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
 use crate::items::deals::{PYREAL, Terms};
 use crate::items::definitions::{
-    ARMOR_TAILORING_KIT, HENNACIN_DYE_POT, LAPYAN_DYE_POT, MUD_GOLEM_ESSENCE,
+    ARMOR_TAILORING_KIT, CHEVRON_CLOAK, HENNACIN_DYE_POT, LAPYAN_DYE_POT, MUD_GOLEM_ESSENCE,
+    PLAIN_CLOAK,
 };
 use crate::items::{Definition, TRADE_NOTE};
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
@@ -333,6 +334,10 @@ pub(crate) fn shopkeeper() -> ShopRecord {
             513,  // Plain Lockpick
             545,  // Reliable Lockpick
             UST,
+            // TEMPORARY, until monsters leave cloaks: he had none of his own in the captures. Nobody
+            // in Holtburg did. In three of the windows, he had one that a player had sold him.
+            PLAIN_CLOAK,
+            CHEVRON_CLOAK,
         ],
     }
 }

@@ -50,7 +50,7 @@ what's still missing, and why.
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday, number of titles and number of deaths, and whether to use Deception against Assess Person | Chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
 | Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. They can drop them, and whoever is near can pick them up, up to three times what the character can carry without slowing down, which [Might of the Seventh Mule](#augmentations) raises. They can give all or some of a stack to a player, unless that player turned gifts off or can't carry it. After 10 minutes on the ground, items disappear, and cheap ones sooner, as in retail: half a minute and a second for each pyreal that all of a stack is worth, if that's 250 or less. When someone gets an item from a player or NPC, takes one off the ground or out of a corpse or chest, or drops one, they and those who are near hear it. As in retail, dropping a part of a stack is silent. The shortcut bar holds up to 18 of a player's items, or the player, and is kept across logins. What characters start with depends on their heritage and skills, see [New characters](#new-characters). Foci take the place of a pack, as in retail. Apart from that and what NPCs, monsters and chests have, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal, Sack, Guide to Chat, Book, Parchment, Letter to Ryndya, Water, Flour, Dough, Baking Pan, Apple Pie, Writ of Refuge, Iron Heart (the last two are for buying a house later), Pathwarden Token, Pathwarden Supply Key, Great Mana Charge, Viamont Toast, six kinds of Letter From Home, Olthoi Fibrous Healing Tissue, Acidic Infusion and those that players can wear or hold so far | Data for more kinds of items, as those are temporary; [some starting items](#new-characters) that retail gave; how fast players may move items (undecided: 30 at once, then 1 a second), or change shortcuts (undecided: 60 at once, then 1 a second); how many can lie on the ground (undecided: 100 in sight of each other and 2,000 in total, and players see up to 200); dropping and giving packs that aren't empty (undecided); whether a gift from someone who's squelched should be refused (undecided); why some items without a value disappeared within about a minute in the captures, as all of them stay for 10 here; slower running for others who carry too much, which only their own client shows |
-| Cloaks | Players can wear a Cloak or a Chevron Cloak over everything else, from level 30 on, or a higher one for better cloaks. Everyone near sees it, if the operator [imported looks](#looks) again since cloaks were added. With the option to show the cloak off, nobody does, from the moment that the player changes it. Examining one shows its level, its experience, the set that it belongs to and its effect, see [below](#cloaks). While someone wears it, it gains all experience that they get for kills and quests, and reaches levels. Each level makes Melee Defense 2 better. Only the operator can hand them out | **The effect never comes yet**, neither less damage nor Cloaked in Skill. No monster leaves a cloak. All other kinds of cloaks, sets and effects |
+| Cloaks | Players can wear a Cloak or a Chevron Cloak over everything else, from level 30 on, or a higher one for better cloaks. Everyone near sees it, if the operator [imported looks](#looks) again since cloaks were added. With the option to show the cloak off, nobody does, from the moment that the player changes it. Examining one shows its level, its experience, the set that it belongs to and its effect, see [below](#cloaks). While someone wears it, it gains all experience that they get for kills and quests, and reaches levels. Each level makes Melee Defense 2 better. From level 1 on, a hit now and then sets off the effect: a Cloak takes up to 200 of the damage away, and a Chevron Cloak makes all skills 20 better for 20 seconds. Shopkeeper Renald the Elder in Holtburg sells both, as a stand-in | No monster leaves a cloak: they're [wanted later](#cloaks-as-loot-later). All other kinds of cloaks, sets and effects. How often the effects come is our own estimate |
 | Wearing and holding items | Players can wear clothes, and hold a weapon in one hand and a shield in the other, or a bow, crossbow or atlatl, see Bows, which leaves no hand for either, or something to throw, see Thrown weapons, which leaves one for a shield, or a weapon that takes both, see Weapons for two hands, or a weapon in each, see One weapon in each hand. Each kind of item has its slots. Only one item fits in a slot, except that clothes can share one if they cover different parts of the body, like a shirt and pants. Worn items weigh as much as carried ones, and players can drop, give, trade and sell them right away, or hand them to an NPC who wants them. Everyone near sees what a player holds, and can examine it. They hear when someone puts something on or takes it off, clothes too, and whenever something that was worn or held goes elsewhere, such as in a trade, into the corpse of whoever wore it, or with the last arrow. Entering the world makes none of these sounds. No armor so far can be worn over other armor, only over a Doublet, which has an armor level of 0, so it's always clear which piece a hit lands on. Items that are held, or lie on the ground, have the colors, textures and models that they had in retail, if the operator [imported looks](#looks), and so do arrows on their way. When the client asks about an item that it knew and that's somewhere else now, it's told again what that item is like, as in retail. Clothes change the look of whoever wears them, for everyone near, if the operator [imported looks](#looks). The clothes that a player chose at creation are such items, too, with the colors that they chose, see [New characters](#new-characters). With the option to show the helmet off, nobody sees what someone wears only on their head, from the moment they change it. The hood of a robe still shows. The only such items so far are the two [cloaks](#cloaks), Dagger, Training Spadone, the 21 training weapons for one hand that [new characters](#new-characters) can have, Buckler, Cloth Cap, Shirt, Pants, Shoes, 32 more hats, shirts, trousers and shoes that new characters can choose, Round Shield, Training Shortbow, Arrow, Light Training Crossbow, Quarrel, Training Atlatl, Atlatl Dart, Throwing Dagger, Training Wand, Hieromancer's Orb, Searing Orb, Staff, Brogord's Axe, Chainmail Girth, War Axe, Light Crossbow, Spine Glaive, Studded Leather Girth, Chainmail Leggings, Chainmail Breastplate, Steel Toed Boots, Cloth Gloves, Lugian Axe, Jaleh's Chain Shirt, Renegade Hauberk, Greater Celdon Shadow Girth, and the Pathwarden armor, robe and trinket. They're temporary, and only the operator can hand them out, except for what new characters start with, what the vendors in Holtburg sell, see Bows, Brogord's Axe, which is part of a [quest](#brogords-axe), the twelve classes of [plain items](#plain-items) that monsters leave, and what's from the Pathwardens' [chest](#chests). Some have spells, see [Spells on items](#spells-on-items) | Other jewelry, which has no data yet; which layer of armor counts and is seen, once there are items that go over each other; colors of single items that aren't from creation: each kind has one for now. Some of what retail items need, see [Item requirements](#item-requirements) |
 | Item requirements | Some items can only be worn or held by those who have what they need: a skill, with or without spells, an attribute without spells, or a level. Everyone can see that when they examine the item. Others are refused, and the item stays where it is, see [below](#item-requirements) | Other kinds of requirements. There's a list [below](#item-requirements) |
 | Spells on items | An item protects or strengthens whoever wears it, or gives them more experience, for as long as its mana lasts: the Pathwarden armor, robe and trinket, and the [magic items](#magic-items) that monsters leave. Those of Pathwarden are the spells that the items had in retail, also if players can't cast them here. Examining these items, using up their mana, and filling it up again with a Great Mana Charge or a [mana stone](#mana-stones) work too, see [below](#spells-on-items). In scope for mana stones since 2026-12-31 | The four stronger mana stones and the other mana charges, for now: see [Mana stones](#mana-stones). **Later:** more kinds of magic items |
@@ -1940,9 +1940,13 @@ What's left out, with what we know about the trainers, is in [`left-out.md`](lef
 
 ### Cloaks
 
-The maintainer approved cloaks on 2026-12-31, with these two examples. They come in three steps, and these are the first two:
-players can wear, see, hide and examine them, and they gain levels, which make a skill better. Their effects come next. Until then, only the operator can hand them out.
-With the last step, a vendor in Holtburg will sell both, as a stand-in until [monsters leave them](#cloaks-as-loot-later).
+The maintainer approved cloaks on 2026-12-31, with these two examples. Players can wear, see, hide and examine them, they
+gain levels, which make a skill better, and they sometimes help when their wearer is hit.
+
+**Where players get them:** Shopkeeper Renald the Elder in Holtburg sells both, for 67 and 61 pyreals. That's a stand-in until
+[monsters leave them](#cloaks-as-loot-later). In the 150 captured windows, he had no cloak of his own. In three of them he had a
+Chevron Cloak, which a player had sold him. His cloaks are ordinary new ones: with a highest level of 1 and 750,000,000
+experience, like 418 of 419 such cloaks that monsters had left, and with the value of a captured one of the same kind, 49 and 45.
 
 | Cloak | Class | Effect | Set |
 |---|---|---|---|
@@ -1969,23 +1973,45 @@ With the last step, a vendor in Holtburg will sell both, as a stand-in until [mo
 - **Seeing it:** a cloak has no colors of its own and covers nothing else. Retail only changed the five parts of the
   body that are the cloak.
 - **Hiding it:** the option works like the one for the helmet, and each leaves the other alone. Hidden cloaks are
-  still worn.
-- **Examining it** shows all of that, also the effect, which doesn't work yet. The client adds the text "This cloak has a chance to
+  still worn, and do everything that others do.
+- **Examining it** shows all of that, also the effect. The client adds the text "This cloak has a chance to
   reduce an incoming attack by 200 damage." itself.
 - **Spells for armor** don't work on cloaks, and cost nothing more for someone who wears one. A cloak protects from nothing. All captured cloaks had a resistance of
   9999 to magic, for which ACE has that rule.
 
+**The effects:**
+
+- **How often:** the chance is 5% for each level of the cloak, times the share of their highest health that a hit takes. With a cloak
+  of level 5, a hit that takes a fifth of it has a chance of 5%. Below level 1, nothing happens. **This is our own
+  estimate**, which the maintainer approved, as nobody knows retail's formula. For 103,153 captured hits it
+  predicts 229 effects, and there were 233. But two players account for 122 of these, and hits that took 0.5% to 1% made cloaks
+  take damage away 30 times instead of 17. 27 of all 30 effects by hits that small were those of one player, so we kept the
+  simple form. All of it is in `chance` in `cloaks.rs`. There's no wait between two effects: in the captures, some came in the same second.
+- **What counts as a hit:** melee, arrows and the like, and ticks of [curses](#void-magic), with what they take after armor, shields and
+  resistances. Critical hits count too.
+- **Spells that take health at once** rarely do anything, which is an estimate of ours as well: they never set Cloaked in Skill off (0 of 3,362, where 58 were to be expected), and
+  the other effect a tenth as often (3 of 1,418, instead of 30).
+- **Less damage:** up to 200 less, and up to 100 if a player did it. In the captures, 120 of 122 hits were down to nothing, one
+  was from 261 to 61, and one from 162 to 62, most likely by a player. ACE has the same 100. The wearer reads "Your cloak reduced the damage from 261 down to 61!" and then
+  about the hit with what's left. Nobody else is told. It can save someone from dying, as it did once in the captures. For ticks of curses, both numbers
+  are those before the wearer's resistance, as in the captures.
+- **Cloaked in Skill:** all skills are 20 better for 20 seconds, on top of what other spells do. Everyone near sees an effect and reads "The cloak of Ari weaves the magic
+  of Cloaked in Skill!". If it comes again meanwhile, the 20 seconds start anew, and it's still 20. A hit that kills doesn't set it off.
+- **The order** differs a little for Cloaked in Skill: the client hears of the hit first, as the spell has to be stored. In the captures,
+  the spell came first.
+
 In the captures, every class came with every effect and set. Here, the class decides, as there are only two.
 
 **For operators:** both kinds are new, so [import looks](#looks) again and restart the server. Without that, nobody
-sees cloaks on those who wear them, and a Chevron Cloak on the ground has no pattern. Everything else works. To hand
-one out, with a highest level of 3 and as much experience as level 1 takes:
+sees cloaks on those who wear them, and a Chevron Cloak on the ground has no pattern. Everything else works. To hand out
+another one than the vendor has, with a highest level of 3 and as much experience as level 1 takes:
 
 ```bash
 gromnie-server give-item "Their Character" "chevron cloak" --values "value=4508;material=5;workmanship=9;max_level=3;item_experience=1000000000"
 ```
 
-Without values, a cloak has a highest level of 1 and no experience. That's also how to give a cloak experience, as
+Without values, it's like one from the vendor. With a higher highest level but no `item_experience`, it has none, as 1,289 of 1,292 of
+those that monsters had left. That's also how to give a cloak experience, as
 `give-experience` only gives it to the character.
 
 **What's stored:** a kill takes no more writes with a cloak than without. The character's stats count all experience for kills and
@@ -2040,7 +2066,7 @@ Monsters and chests leave no cloaks yet. The maintainer put that off on 2026-12-
   a value from 38 to 5,627, half of them from 91 to 734. We have no formula for the value yet.
 - **To decide then:** what a roll for a Shroud of Darkness or a ring leaves, as the server has neither spell. For
   [magic items](#magic-items) with a missing spell, it's nothing, so that the others are as likely as in retail.
-- **The vendor** stops selling cloaks then.
+- **The vendor,** Shopkeeper Renald the Elder, stops selling cloaks then.
 
 ## In, but not built yet
 

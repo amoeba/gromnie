@@ -3001,12 +3001,13 @@ pub(crate) fn temporary() -> Vec<Definition> {
             )
         },
     ];
-    // As in the captures, apart from the clothing files and the value, which was another for each:
-    // those are from ACE World. What makes each one different is in `cloaks`.
-    let cloak = |class, name: &str, icon, clothing_id| Definition {
+    // As in the captures, apart from the clothing files, which are from ACE World. The value was another
+    // for each, and these are those of one that could only get to level 1 and had the same effect. What
+    // makes each one different is in `cloaks`.
+    let cloak = |class, name: &str, icon, clothing_id, value| Definition {
         icon_overlay: Some(cloaks::icon_overlay(cloaks::USUAL_MAX_LEVEL)),
         icon_effects: Some(IconHighlight::MAGICAL.bits()),
-        value: 35,
+        value,
         burden: 75,
         requirements: Some(cloaks::requirements(cloaks::USUAL_MAX_LEVEL)),
         coverage: Some(cloaks::COVERAGE.bits()),
@@ -3027,8 +3028,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
     };
     #[rustfmt::skip]
     let rest = || vec![
-        cloak(PLAIN_CLOAK, "Cloak", 0x7090, 0x1000_07E7),
-        cloak(CHEVRON_CLOAK, "Chevron Cloak", 0x709D, 0x1000_07EC),
+        cloak(PLAIN_CLOAK, "Cloak", 0x7090, 0x1000_07E7, 49),
+        cloak(CHEVRON_CLOAK, "Chevron Cloak", 0x709D, 0x1000_07EC, 45),
         Definition {
             value: 10,
             burden: 4,
