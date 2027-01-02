@@ -324,6 +324,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tick_that_kills_does_not_set_off_the_spell_of_a_cloak() {
+        let (world, players) = cursed(1000.0, 1000);
+        players[0].wear_cloak(CHEVRON_CLOAK, 5);
+        for beat in 1..200 {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&ARI).unwrap();
+            session.life = Life::Mortal;
+            session.details.traits.max_vitals[HEALTH] = 1000;
+            session.details.traits.vitals[HEALTH] = 900;
+            state.take_from_player(f64::from(beat), ARI, &[(BO, 900)]);
+            drop(state);
+            assert_eq!(players[0].take_woven(), None);
+        }
+    }
+
+    #[test]
     fn a_tick_can_have_a_cloak_cast_its_spell() {
         let (world, players) = cursed(1000.0, 50_000_000);
         players[0].wear_cloak(CHEVRON_CLOAK, 5);

@@ -87,6 +87,11 @@ impl Connection {
     /// The character's cloak casts a spell on them, if it's time for that. In the captures, the spell
     /// was the first thing that the player heard of the hit, but here it has to be stored first.
     pub(super) async fn weave(&mut self) -> Vec<Vec<u8>> {
+        if !self.presence.as_ref().is_some_and(Presence::weaves) {
+            // The spell that this waited for is gone, as the character died.
+            self.weaving_waits_until = None;
+            return Vec::new();
+        }
         if self.weaves_in((self.now_fn)()) != Some(Duration::ZERO) {
             return Vec::new();
         }

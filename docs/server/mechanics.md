@@ -1947,6 +1947,7 @@ gain levels, which make a skill better, and they sometimes help when their weare
 [monsters leave them](#cloaks-as-loot-later). In the 150 captured windows, he had no cloak of his own. In three of them he had a
 Chevron Cloak, which a player had sold him. His cloaks are ordinary new ones: with a highest level of 1 and 750,000,000
 experience, like 418 of 419 such cloaks that monsters had left, and with the value of a captured one of the same kind, 49 and 45.
+So they're below level 1, and do nothing until their wearer has earned another 250,000,000.
 
 | Cloak | Class | Effect | Set |
 |---|---|---|---|
@@ -1982,7 +1983,7 @@ experience, like 418 of 419 such cloaks that monsters had left, and with the val
 **The effects:**
 
 - **How often:** the chance is 5% for each level of the cloak, times the share of their highest health that a hit takes. With a cloak
-  of level 5, a hit that takes a fifth of it has a chance of 5%. Below level 1, nothing happens. **This is our own
+  of level 5, a hit that takes a fifth of it has a chance of 5%. A hit for more than all of it counts as all, so it's never more than 25%. Below level 1, nothing happens. **This is our own
   estimate**, which the maintainer approved, as nobody knows retail's formula. For 103,153 captured hits it
   predicts 229 effects, and there were 233. But two players account for 122 of these, and hits that took 0.5% to 1% made cloaks
   take damage away 30 times instead of 17. 27 of all 30 effects by hits that small were those of one player, so we kept the
@@ -2005,7 +2006,7 @@ experience, like 418 of 419 such cloaks that monsters had left, and with the val
 - **Less damage:** up to 200 less, and up to 100 if a player did it. In the captures, 120 of 122 hits were down to nothing, one
   was from 261 to 61, and one from 162 to 62, most likely by a player. ACE has the same 100. The wearer reads "Your cloak reduced the damage from 261 down to 61!" and then
   about the hit with what's left. Nobody else is told. It can save someone from dying, as it did once in the captures. For ticks of curses, both numbers
-  are those before the wearer's resistance, as in the captures.
+  are those before the wearer's resistance, as in the captures. If only some of the curses are a player's, it's 100 for the whole tick, as no capture shows that.
 - **Cloaked in Skill:** all skills are 20 better for 20 seconds, on top of what other spells do. Everyone near sees an effect and reads "The cloak of Ari weaves the magic
   of Cloaked in Skill!". If it comes again meanwhile, the 20 seconds start anew, and it's still 20. A hit that kills doesn't set it off.
 - **The order** differs a little for Cloaked in Skill: the client hears of the hit first, as the spell has to be stored. In the captures,
