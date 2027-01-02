@@ -43,8 +43,8 @@ fn signed() -> Signed {
     let key = generate_key(KeyType::P256Private).unwrap();
     let other = generate_key(KeyType::P256Private).unwrap();
     let keys = HashMap::from([
-        (format!("{SERVER}#ac"), to_public(&key).unwrap()),
-        (format!("{OTHER_SERVER}#ac"), to_public(&other).unwrap()),
+        (format!("{SERVER}#zefir"), to_public(&key).unwrap()),
+        (format!("{OTHER_SERVER}#zefir"), to_public(&other).unwrap()),
     ]);
     Signed {
         record: sign(&profile(), PLAYER, SERVER, &key).unwrap(),
@@ -111,7 +111,7 @@ async fn a_signature_by_a_key_that_is_not_the_servers_is_refused() {
     let forger = generate_key(KeyType::P256Private).unwrap();
     for key in [
         to_public(&forger).unwrap().to_string(),
-        format!("{OTHER_SERVER}#ac"),
+        format!("{OTHER_SERVER}#zefir"),
     ] {
         s.keys.0.insert(key.clone(), to_public(&forger).unwrap());
         s.record["signatures"] =

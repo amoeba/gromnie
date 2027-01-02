@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::{CheckError, Key, PublicKey, check_signed, sign};
 
 /// Sheets are signed with the same key, and one can't pass for the other.
-const TYPE: &str = "net.treestats.ac.report";
+const TYPE: &str = "net.treestats.zefir.report";
 const VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

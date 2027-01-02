@@ -1,7 +1,7 @@
 # Test server
 
 A gromnie-server that anyone with an AT Protocol identity can try, at `server.treestats.net`, UDP ports
-9000 and 9001. It doesn't take passwords, only tickets from the [sign-in service](../sign-in):
+9000 and 9001. It doesn't take passwords, only tickets from the [sign-in service](https://github.com/amoeba/zefir):
 
 ```bash
 alembic account login                                  # once
@@ -53,7 +53,7 @@ ssh znc.treestats.net sudo install -m 644 world.db /var/lib/dokku/data/storage/g
 ssh znc.treestats.net dokku ps:restart gromnie-server
 ```
 
-**The listing** on the [sign-in service](../sign-in#servers) is in `config.toml` in that folder, and
+**The listing** on the [sign-in service](https://github.com/amoeba/zefir#servers) is in `config.toml` in that folder, and
 the server's key in `server.key`. **Keep a copy of the key:** without it, the server has to
 register as a new one, and the public records of its characters name the old one. To change
 the listing, or to make it again, stop the server and run `setup` in its place:

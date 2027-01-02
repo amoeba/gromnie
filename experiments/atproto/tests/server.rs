@@ -14,7 +14,7 @@ fn the_public_files_only_have_public_keys() {
     assert!(jwk["x"].is_string() && jwk.get("d").is_none(), "{jwk}");
 
     let document: Document = serde_json::from_value(document).unwrap();
-    let listed = document.verification_method_multibase("ac").unwrap();
+    let listed = document.verification_method_multibase("zefir").unwrap();
     let listed = identify_key(&format!("did:key:{listed}")).unwrap();
     let expected = to_public(&server.record_key().unwrap()).unwrap();
     assert_eq!(listed.to_string(), expected.to_string());
@@ -24,5 +24,5 @@ fn the_public_files_only_have_public_keys() {
 #[test]
 fn the_client_only_asks_for_character_records() {
     let [(_, metadata), _] = Server::generate().unwrap().public_files().unwrap();
-    assert_eq!(metadata["scope"], "atproto repo:net.treestats.ac.character");
+    assert_eq!(metadata["scope"], "atproto repo:net.treestats.zefir.character");
 }

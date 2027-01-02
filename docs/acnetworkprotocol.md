@@ -32,7 +32,13 @@ Sources of truth, in order:
      `crates/gromnie-server-storage/tests/e2e_flows.rs` cover the login flow,
      ACK behavior, queue packing, and early EnterWorldRequest ordering.
 5. **Repository test client** (`crates/gromnie-server-test-client`) logs in,
-   enters the world, and exchanges chat against a local server.
+   enters the world, and exchanges chat against a local server. It reads
+   `SERVER`, `ACCOUNT`, `PASSWORD`, `TICKET`, `LOGIN_ONLY`, `CHARACTER`,
+   `CREATE`, `CHAT`, `EMOTE`, `SOUL_EMOTE`, `TELEPORT`, `AFK` and `AFK_MESSAGE`.
+   When `TICKET` is set (non-empty) the client sends the login request with
+   the GlsTicket auth type and the ticket as its secret instead of `PASSWORD`.
+   `LOGIN_ONLY=1` stops after printing the `LoginLoginCharacterSet` roster,
+   printing `SUCCESS: logged in` and exiting without entering the world.
 
 ## Packet and fragment layout
 
