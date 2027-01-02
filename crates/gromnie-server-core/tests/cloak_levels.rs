@@ -635,6 +635,52 @@ async fn wait_for_a_level(test: &Test, npc: &NpcRecord, cloak: u32) -> Player {
     ari
 }
 
+/// It's still what was offered, and the other player gets it with all that it gained.
+#[tokio::test]
+async fn a_worn_cloak_can_be_traded_while_it_gains_experience() {
+    let (test, _) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, 5)]).await[0];
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    ari.send(wear(cloak, CLOAK_SLOT)).await;
+    slay(&test, &mut ari).await;
+    let (mut bo, bo_id) = visitor(&test).await;
+    let started = tell(&mut ari, open(bo_id)).await;
+    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+        panic!("{started:?}");
+    };
+    ari.send(offer(cloak)).await;
+    slay(&test, &mut ari).await;
+    ari.send(accept(*stamp, &[cloak], &[])).await;
+    bo.send(accept(*stamp, &[], &[cloak])).await;
+    let own = stored(&test, bo_id, cloak).await.own.unwrap();
+    assert_eq!(&*own, "max_level=1;item_experience=2005");
+}
+
+/// Nobody knows what its wearer had earned when they put it on. Once they put it on again, it's as
+/// in all other tests, where cloaks don't have that before either.
+#[tokio::test]
+async fn a_cloak_that_was_worn_before_cloaks_had_levels_gains_nothing() {
+    let (test, _) = world(1000).await;
+    let id = test.fill(&[cloak(1, BILLION - 1000)]).await[0];
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    ari.send(wear(id, CLOAK_SLOT)).await;
+    let mut old = stored(&test, test.ari, id).await;
+    ari.send(take_off(&test, id)).await;
+    ari.log_off().await;
+    old.id = 0x8000_9999;
+    let own = old.own.unwrap().replace(";since_experience=0", "");
+    assert_eq!(own, "max_level=1;item_experience=999999000");
+    old.own = Some(own.into());
+    test.store.stray_items.lock().unwrap().push(old);
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let told = heard(&slay(&test, &mut ari).await);
+    assert!(!told.contains(&rises_to(1)), "{told:?}");
+    assert_eq!(experience(&mut ari, 0x8000_9999).await, BILLION - 1000);
+}
+
 /// Another player gets the cloak just while its new spell is read.
 #[tokio::test]
 async fn a_cloak_that_was_traded_reaches_no_level() {
