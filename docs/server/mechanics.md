@@ -583,7 +583,7 @@ gromnie-server give-experience "Their Character" 1000000000
 ```
 
 - **It counts as if they had earned it:** they can spend it, and get the levels and skill credits that it reaches.
-  It also reduces the vitae. Fellows and patrons get nothing of it, which is as for ACE's `grantxp`.
+  It also reduces the vitae. Fellows, patrons and the cloak they wear get nothing of it, which is as for ACE's `grantxp`.
 - **Several times add up.** If it's more than what the character still needs for the highest level, nothing
   changes, and the command says how much that is.
 - **Someone who never entered the world** also gets the 1,000 now that everyone gets for that, and not again later.

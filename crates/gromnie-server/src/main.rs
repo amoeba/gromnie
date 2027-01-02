@@ -165,8 +165,8 @@ enum Command {
     /// Give a character experience, and exit. The server can be running.
     ///
     /// It's as if they had earned it: they can spend it, get the levels and skill credits that it
-    /// reaches, and recover from their deaths. Their fellows and patron get nothing of it. It adds
-    /// up if you do it again, and either all of it counts or nothing.
+    /// reaches, and recover from their deaths. Their fellows, their patron and the cloak they
+    /// wear get nothing of it. It adds up if you do it again, and either all of it counts or nothing.
     ///
     /// It's stored at once. If they're in the world, have them leave and enter it again: until
     /// then, their client may not show it, and others may still see the old level.

@@ -41,8 +41,10 @@ impl Connection {
                 return (Vec::new(), None);
             }
         };
-        if let Some(presence) = &self.presence {
-            presence.tell_of_cloak(&risen);
+        // Another player can have got the cloak while this read the spell.
+        let presence = self.presence.as_ref();
+        if !presence.is_some_and(|it| it.tell_of_cloak(&risen)) {
+            return (Vec::new(), None);
         }
         let name = &stack.definition.name;
         let text = format!("Your {name} has increased in power to level {level}!");
@@ -54,6 +56,9 @@ impl Connection {
     /// How long until this tries again to tell the player about a level, if it couldn't read the
     /// new spell.
     pub(super) fn raises_cloak_in(&self, now: f64) -> Option<Duration> {
+        if self.logging_off.is_some() {
+            return None;
+        }
         Some(time_left(self.raising_waits_until?, now, RETRY_AFTER))
     }
 
@@ -71,6 +76,11 @@ impl Connection {
         let Some(NewSpells(id, spells)) = spells else {
             return Vec::new();
         };
+        // It can also be gone since the player heard of its level.
+        let presence = self.presence.as_ref();
+        if !presence.is_some_and(|it| it.wears_cloak(id)) {
+            return Vec::new();
+        }
         let (mut outputs, mut effects) = self.begin_item_spells(id, spells).await;
         effects.on_wearer.insert(0, LEVEL_UP);
         outputs.extend(self.show_on_wearer(&effects));

@@ -22,6 +22,7 @@ use common::allegiance::events;
 use common::examining::appraise;
 use common::fellows::found_fellowship;
 use common::items::*;
+use common::trading::{accept, offer, open};
 use common::*;
 use gromnie_server_core::experience::{CharacterStats, MAX_LEVEL};
 use gromnie_server_core::items::own::Values;
@@ -621,6 +622,53 @@ async fn a_level_comes_later_if_its_spell_cannot_be_read() {
         Shows(test.ari, SKILL_UP, 1.0),
     ];
     assert_eq!(told, expected);
+}
+
+/// The cloak reaches level 1, but its spell can't be read until the store works again.
+async fn wait_for_a_level(test: &Test, npc: &NpcRecord, cloak: u32) -> Player {
+    test.store.failing_spells.store(true, Ordering::Relaxed);
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    ari.send(wear(cloak, CLOAK_SLOT)).await;
+    let told = heard(&earn(test, &mut ari, npc).await);
+    assert!(!told.contains(&rises_to(1)), "{told:?}");
+    ari
+}
+
+/// Another player gets the cloak just while its new spell is read.
+#[tokio::test]
+async fn a_cloak_that_was_traded_reaches_no_level() {
+    let (test, npc) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, BILLION - 1000)]).await[0];
+    let mut ari = wait_for_a_level(&test, &npc, cloak).await;
+    let (mut bo, bo_id) = visitor(&test).await;
+    let started = tell(&mut ari, open(bo_id)).await;
+    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+        panic!("{started:?}");
+    };
+    ari.send(offer(cloak)).await;
+    test.server.wait(5);
+    ari.send(accept(*stamp, &[cloak], &[])).await;
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    let reading = test.store.start(ari.woken());
+    let trade = bo.send(accept(*stamp, &[], &[cloak]));
+    let (mut received, _, had_to_wait) = interrupt(reading, trade).await;
+    assert!(!had_to_wait);
+    stored(&test, bo_id, cloak).await;
+    received.extend(pass(&test, &mut ari, 11).await);
+    assert_eq!(heard(&received), []);
+}
+
+#[tokio::test]
+async fn a_cloak_reaches_no_level_while_its_wearer_logs_off() {
+    let (test, npc) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, BILLION - 1000)]).await[0];
+    let mut ari = wait_for_a_level(&test, &npc, cloak).await;
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    let mut received = ari.start_log_off().await;
+    test.server.wait(5);
+    received.extend(ari.woken().await);
+    assert_eq!(heard(&received), []);
 }
 
 /// What an NPC gave before doesn't count for the cloak, also if the player doesn't know about it

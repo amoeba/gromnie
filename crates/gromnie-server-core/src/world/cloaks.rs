@@ -87,16 +87,28 @@ impl Presence {
     }
 
     /// The player hears of it now. The spell that the cloak had before doesn't work anymore, and
-    /// `end_worn_spells` ends it.
-    pub(crate) fn tell_of_cloak(&self, risen: &Risen) {
+    /// `end_worn_spells` ends it. Returns `false` if the character doesn't wear the cloak anymore.
+    pub(crate) fn tell_of_cloak(&self, risen: &Risen) -> bool {
         let mut state = self.world();
         let sessions = state.as_mut().map(|state| &mut state.sessions);
         let Some(session) = sessions.and_then(|it| it.get_mut(&self.character)) else {
-            return;
+            return false;
         };
-        if let Some(cloak) = session.cloak.as_mut().filter(|it| it.id() == risen.id) {
-            cloak.told = risen.level;
-            session.item_spells.remove(&risen.id);
-        }
+        let cloak = session.cloak.as_mut();
+        let Some(cloak) = cloak.filter(|it| it.id() == risen.id) else {
+            return false;
+        };
+        cloak.told = risen.level;
+        session.item_spells.remove(&risen.id);
+        true
+    }
+
+    pub(crate) fn wears_cloak(&self, id: u32) -> bool {
+        let state = self.world();
+        let session = state
+            .as_ref()
+            .and_then(|it| it.sessions.get(&self.character));
+        let cloak = session.and_then(|it| it.cloak.as_ref());
+        cloak.is_some_and(|it| it.id() == id)
     }
 }

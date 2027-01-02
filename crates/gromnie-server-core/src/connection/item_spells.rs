@@ -244,7 +244,8 @@ impl Connection {
             return Vec::new();
         };
         let (character_id, _) = self.actor_identity();
-        // Nothing can be taken off or traded until they work.
+        // The character may have taken some of these off or traded them until now, which is checked
+        // below. With the lock, that can't happen while this reads the spells.
         let Some(_locks) = self.lock_items(None).await else {
             return Vec::new();
         };
