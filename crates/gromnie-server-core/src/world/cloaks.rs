@@ -234,6 +234,8 @@ impl Presence {
 mod tests {
     use std::sync::Arc;
 
+    use asheron_rs::enums::DamageType;
+
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
@@ -241,6 +243,7 @@ mod tests {
     use crate::items::WORN;
     use crate::items::definitions::{self, CHEVRON_CLOAK, PLAIN_CLOAK};
     use crate::store::Played;
+    use crate::world::player_deaths::Blow;
 
     const ARI: u32 = FIRST_CHARACTER_ID;
     const BO: u32 = ARI + 1;
@@ -323,6 +326,27 @@ mod tests {
         let whole = (400, 400);
         let left = world.lock().soften_by(0.0, Harm::Hit, MONSTER, ARI, whole);
         assert_eq!(left, 400);
+    }
+
+    #[test]
+    fn a_spell_that_waits_is_gone_once_the_character_dies() {
+        let (world, ari) = cloaked(CHEVRON_CLOAK, 5);
+        ari.weave_later(5753);
+        assert!(ari.weaves());
+        let blow = Blow {
+            by: MONSTER,
+            name: "Drudge",
+            kind: DamageType::SLASHING,
+            is_critical: false,
+        };
+        assert!(world.lock().hurt_player(0.0, ARI, 10_000, &blow).is_fatal);
+        assert!(!ari.weaves());
+        // The store only failed after that.
+        ari.weave_later(5753);
+        assert!(!ari.weaves());
+        world.lock().sessions.get_mut(&ARI).unwrap().life = Life::Mortal;
+        ari.weave_later(5753);
+        assert_eq!(ari.take_woven(), Some(5753));
     }
 
     #[test]
