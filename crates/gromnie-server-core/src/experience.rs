@@ -281,6 +281,10 @@ pub struct CharacterStats {
     /// What `total_experience` reaches, or higher for characters from when
     /// levels were cheaper.
     pub level: u32,
+    /// All experience from kills and quests that this character ever got, also at the highest
+    /// level. The cloak that it wears gains that too: see `cloaks`. Older characters start from 0.
+    #[serde(default)]
+    pub item_experience: u64,
     /// Index 0..6: strength, endurance, quickness, coordination, focus, self.
     pub attributes: [AttributeStat; ATTRIBUTES_COUNT],
     /// Index 0..3: health, stamina, mana.
@@ -440,7 +444,13 @@ impl CharacterStats {
         self.receive_experience(amount)
     }
 
-    /// The same for what an operator gives, which is all of it or nothing: the error is how much
+    /// The same for a kill or a quest. A cloak gains it too, also if the character can't.
+    pub(crate) fn earn_experience(&mut self, amount: u64) -> bool {
+        self.item_experience = self.item_experience.saturating_add(amount);
+        self.gain_experience(amount)
+    }
+
+    /// `gain_experience` for what an operator gives, which is all of it or nothing: the error is how much
     /// more there is until the highest level. It counts for the vitae too, but nobody shares it:
     /// both are as for `grantxp` in ACE (`DeveloperCommands.cs`).
     pub fn give_experience(&mut self, amount: u64) -> Result<(), u64> {
@@ -466,7 +476,7 @@ impl CharacterStats {
         had.all().collect()
     }
 
-    /// The same for experience from vassals, which doesn't reduce the vitae: see
+    /// `gain_experience` for experience from vassals, which doesn't reduce the vitae: see
     /// `Player.GrantXP` in ACE.
     pub(crate) fn receive_experience(&mut self, amount: u64) -> bool {
         let gained = amount.min(self.experience_left());
@@ -637,6 +647,23 @@ mod tests {
         stats.level = 100;
         assert_eq!(stats.granted_level(), 100);
         assert_eq!(stats.without_experience(5000, 0).level, 100);
+    }
+
+    #[test]
+    fn only_kills_and_quests_count_for_a_cloak() {
+        let mut stats = CharacterStats::new();
+        stats.welcome();
+        stats.give_experience(5000).unwrap();
+        stats.receive_experience(5000);
+        stats.gain_experience(5000);
+        assert_eq!(stats.item_experience, 0);
+        stats.earn_experience(5000);
+        assert_eq!(stats.total_experience, 21_000);
+        assert_eq!(stats.item_experience, 5000);
+        // That goes on at the highest level.
+        stats.earn_experience(MAX_EXPERIENCE);
+        assert_eq!(stats.total_experience, MAX_EXPERIENCE);
+        assert_eq!(stats.item_experience, MAX_EXPERIENCE + 5000);
     }
 
     #[test]

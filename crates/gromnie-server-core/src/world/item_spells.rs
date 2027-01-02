@@ -8,7 +8,7 @@ use crate::enchantments::{Enchantment, Enchantments, Standing};
 use crate::items::enchanted::Enchanted;
 use crate::items::{Item, Mana, Stack};
 
-/// An item whose spells work.
+/// An item whose spells work. For a cloak, that's the one of its set.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ItemSpells {
     /// The item's name.
@@ -17,7 +17,8 @@ pub(crate) struct ItemSpells {
     pub(crate) on_item: Vec<Enchantment>,
     /// Those that work on whoever wears it.
     pub(crate) on_wearer: Vec<Enchantment>,
-    pub(crate) mana: Mana,
+    /// `None` if they use none, as with a cloak.
+    pub(crate) mana: Option<Mana>,
     /// How much a new one has.
     pub(crate) max_mana: u32,
     /// Whether the player knows that there isn't much mana left.
@@ -27,8 +28,9 @@ pub(crate) struct ItemSpells {
 impl ItemSpells {
     /// When the player has to hear of its mana, as how long the character has been played.
     fn next_news(&self) -> Option<u32> {
-        let low = self.mana.is_low_at().filter(|_| !self.knows_low);
-        low.or(self.mana.runs_out_at())
+        let mana = self.mana?;
+        let low = mana.is_low_at().filter(|_| !self.knows_low);
+        low.or(mana.runs_out_at())
     }
 }
 
@@ -93,6 +95,15 @@ impl Presence {
         if let Some(session) = sessions.and_then(|it| it.get_mut(&self.character)) {
             session.item_spells.insert(id, spells);
         }
+    }
+
+    /// Whether the spells of this item work, as the character wears it.
+    pub(crate) fn has_working_spells(&self, id: u32) -> bool {
+        let state = self.world();
+        let session = state
+            .as_ref()
+            .and_then(|it| it.sessions.get(&self.character));
+        session.is_some_and(|it| it.item_spells.contains_key(&id))
     }
 
     /// Spells of an item that the character wears begin to work on it. Returns them with their
@@ -218,7 +229,7 @@ impl Presence {
         let session = state.sessions.get(&self.character)?;
         let spells = session.item_spells.get(&id)?;
         let age = session.details.age(now)?;
-        Some((spells.mana.left(age), spells.max_mana))
+        Some((spells.mana?.left(age), spells.max_mana))
     }
 
     /// The spells of an item, if they work, have this mana from now on.
@@ -230,7 +241,7 @@ impl Presence {
         };
         let age = session.details.age(now);
         if let Some(spells) = session.item_spells.get_mut(&id) {
-            spells.mana = mana;
+            spells.mana = Some(mana);
             let is_low = mana.is_low_at().zip(age).is_none_or(|(at, age)| at <= age);
             spells.knows_low &= is_low;
         }
@@ -261,7 +272,7 @@ impl Presence {
             if spells.next_news().is_none_or(|at| at > age) {
                 return true;
             }
-            let is_left = spells.mana.left(age) > 0;
+            let is_left = spells.mana.is_none_or(|mana| mana.left(age) > 0);
             news.push(ManaNews {
                 item: *item,
                 name: spells.name.clone(),

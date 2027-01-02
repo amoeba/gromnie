@@ -69,8 +69,8 @@ enum News {
     Tell(String),
     Text(String),
     PopUp(String),
-    /// What the player really got. It's less at the highest level.
-    Experience(u32),
+    /// What the player really got, which is less at the highest level, and what their cloak gained.
+    Experience(u32, u32),
     /// What the NPC gave, as in "500 Pyreals", and where that is, if the player still
     /// has it.
     Gift(String, Option<Box<Item>>),
@@ -167,10 +167,29 @@ impl Talk {
     pub(super) fn untold(&self) -> u64 {
         let news = self.lines.iter().map(|line| &line.news);
         let experience = news.map(|news| match news {
-            News::Experience(amount) => u64::from(*amount),
+            News::Experience(amount, _) => u64::from(*amount),
             _ => 0,
         });
         experience.sum()
+    }
+
+    /// The same for what a cloak gains.
+    pub(super) fn untold_for_cloak(&self) -> u64 {
+        let news = self.lines.iter().map(|line| &line.news);
+        let experience = news.map(|news| match news {
+            News::Experience(_, earned) => u64::from(*earned),
+            _ => 0,
+        });
+        experience.sum()
+    }
+
+    /// The player puts a cloak on, which gains nothing for what the NPC gave before.
+    pub(super) fn forget_cloak(&mut self) {
+        for line in &mut self.lines {
+            if let News::Experience(_, earned) = &mut line.news {
+                *earned = 0;
+            }
+        }
     }
 
     /// The IDs of what the NPC gives later, which the player got already, but can have lost
@@ -239,7 +258,7 @@ fn lines(
                 let before = stats.total_experience;
                 stats.gain_experience(amount.into());
                 let earned = stats.total_experience - before;
-                News::Experience(u32::try_from(earned).unwrap_or(amount))
+                News::Experience(u32::try_from(earned).unwrap_or(amount), amount)
             }
             Action::Give(stack) => match gifts.next().flatten() {
                 Some(item) => News::Gift(stack.label(), Some(item.into())),
@@ -699,7 +718,7 @@ impl Connection {
             Err(_) => return Err(failed()),
         };
         let mut stats = old_stats.clone();
-        stats.gain_experience(experience(&steps));
+        stats.earn_experience(experience(&steps));
         for step in &steps {
             match &step.action {
                 Action::Title(title) => _ = stats.titles.earn(*title),
@@ -859,11 +878,13 @@ impl Connection {
             // The player can have spent or used up some of it since.
             let (character_id, _) = self.actor_identity();
             let mut current = None;
+            let (mut outputs, mut spells) = (Vec::new(), None);
             let next = self.flow.talks[index].lines.front();
             match next.map(|line| line.news.clone()) {
-                Some(News::Experience(_)) => {
+                Some(News::Experience(_, earned)) => {
                     let stats = self.store.get_stats(character_id).await;
                     current = stats.ok().flatten();
+                    (outputs, spells) = self.raise_cloak(earned.into()).await;
                 }
                 Some(News::Gift(label, Some(item))) => {
                     let inventory = self.load_items(character_id).await;
@@ -875,7 +896,8 @@ impl Connection {
                 }
                 _ => {}
             }
-            let outputs = self.say_next(index, current);
+            outputs.extend(self.say_next(index, current));
+            outputs.extend(self.begin_risen(spells).await);
             if !outputs.is_empty() {
                 return outputs;
             }
@@ -924,7 +946,7 @@ impl Connection {
                 let event = GameEvent::CommunicationPopUpString as u32;
                 self.build_ordered_game_event(character_id, event, &payload)
             }
-            Some(News::Experience(amount)) => {
+            Some(News::Experience(amount, _)) => {
                 // What comes later is stored already, but it's not told yet.
                 let untold = self.flow.talks.iter().map(Talk::untold).sum();
                 let stats = current.without_experience(untold, granted);

@@ -165,6 +165,8 @@ impl Connection {
         self.recalling = None;
         self.turning = None;
         self.watched_mana = None;
+        self.raising_waits_until = None;
+        self.unread = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {

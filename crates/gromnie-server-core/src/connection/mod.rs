@@ -24,6 +24,7 @@ mod character_deletion;
 mod character_info;
 mod charter;
 mod chests;
+mod cloaks;
 mod combat;
 mod containers;
 mod contracts;
@@ -186,6 +187,10 @@ pub struct Connection {
     turning: Option<killers::Turning>,
     /// When to try again to store experience from fights, after that failed.
     earning_waits_until: f64,
+    /// When to try again to tell the player that their cloak reached a level.
+    raising_waits_until: Option<f64>,
+    /// What the character wears whose spells couldn't be read when it came back.
+    unread: Option<item_spells::Unread>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
@@ -234,6 +239,8 @@ impl Connection {
             recalling: None,
             turning: None,
             earning_waits_until: 0.0,
+            raising_waits_until: None,
+            unread: None,
             login: None,
             trusts_sender: false,
         }
@@ -1028,7 +1035,8 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        let working = self.working_items(&items, age).await;
+                        let earned = stats.item_experience;
+                        let (working, unread) = self.working_items(&items, age, earned).await;
                         // Those of an older session, which can still be in the world.
                         stats.enchantments.set_worn(Vec::new());
                         for (_, spells) in &working {
@@ -1136,6 +1144,7 @@ impl Connection {
                         }
                         presence.set_quests(stamps);
                         self.presence = Some(presence);
+                        self.unread = unread;
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));
                         outputs.extend(self.build_turbine_chat_enabled(parsed_enter.character_id));

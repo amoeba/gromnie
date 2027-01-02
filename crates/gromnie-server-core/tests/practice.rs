@@ -302,6 +302,12 @@ async fn fellows_share_only_the_tenth() {
         bo.wake().await;
         let after = [total(test.ari).await, total(bo_id).await];
         assert_eq!(after, [before[0] + 180 + own, before[1] + others]);
+        // None of it is for their cloaks, as in the captures for one's own. For fellows, it's from
+        // ACE.
+        for id in [test.ari, bo_id] {
+            let stats = test.store.inner.get_stats(id).await.unwrap();
+            assert_eq!(stats.unwrap().item_experience, 0);
+        }
     }
 }
 

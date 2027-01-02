@@ -152,6 +152,7 @@ impl State {
             let is_left = |id: &u32| gave.iter().all(|item| item.id != *id);
             session.armor.retain(|id, _| is_left(id));
             session.item_spells.retain(|id, _| is_left(id));
+            session.cloak.take_if(|cloak| !is_left(&cloak.id()));
             session.enchanted.retain(|id, _| is_left(id));
             session.vestments.retain(is_left);
             if let Some(changing) = &mut session.changing {
@@ -240,6 +241,7 @@ impl Presence {
             items.any(|item| item.id == id && item.worn_in().is_some())
         };
         session.item_spells.retain(|id, _| is_worn(*id));
+        session.hold_cloak(&left);
         session.enchanted = left.iter().filter_map(OnItem::of).collect();
         // The player hears next of what else came, and may have given it away again.
         for (gave, came) in session.deliveries.iter().map(Delivery::changes) {

@@ -3012,6 +3012,79 @@ async fn worker_d1_counts_kills() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// The cloak gains what its wearer earns for a kill, and has it once it's off.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_gives_cloaks_experience() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-cloaks",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("cloaks", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    let mut all = monsters::all().into_iter();
+    let mukkir = all.find(|it| !it.quests.is_empty()).unwrap();
+    let world = file_with(&persist, "monster_placements").expect("a world database");
+    let world = rusqlite::Connection::open(world).unwrap();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_placements SET cell = 0xA9B40019, x = 84.0, y = 8.1, z = 94.005, temporary = 0 WHERE id = {0};
+             UPDATE monster_definitions SET health = 1, melee_defense = 0, experience = 1000, temporary = 0 WHERE class = {1};
+             UPDATE monster_attacks SET damage = 0, temporary = 0 WHERE class = {1};",
+            mukkir.id, mukkir.class
+        ))
+        .unwrap();
+    drop(world);
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let sql = "UPDATE character_stats SET stats = json_set(stats, '$.level', 60)";
+    assert_eq!(shard.execute(sql, []), Ok(1));
+    let sql = "INSERT INTO items (class, amount, owner, own_values) VALUES (44840, 1, ?1, 'max_level=2;item_experience=999999500') RETURNING id";
+    let cloak: u32 = shard.query_row(sql, [FIRST_ID], |row| row.get(0)).unwrap();
+    let values = || -> String {
+        let sql = "SELECT own_values FROM items WHERE id = ?1";
+        shard.query_row(sql, [cloak], |row| row.get(0)).unwrap()
+    };
+
+    let (worker, port) = start("wears");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let act = |action: GameAction, content: &[u32]| {
+        client.send(0xF7B1, &words(&[&[0, action as u32], content].concat()));
+    };
+    act(GameAction::CharacterLoginCompleteNotification, &[]);
+    act(GameAction::InventoryGetAndWieldItem, &[cloak, 0x0800_0000]);
+    act(
+        GameAction::CombatChangeCombatMode,
+        &[CombatMode::MELEE.bits()],
+    );
+    let attack = [mukkir.id, AttackHeight::Medium as u32, 0.0f32.to_bits()];
+    act(GameAction::CombatTargetedMeleeAttack, &attack);
+    client.wait_for(b"Your Cloak has increased in power to level 1!");
+    client.wait_for(b"Cloak cast Weave of Invulnerability I on you");
+    let before = "max_level=2;item_experience=999999500;since_experience=0";
+    assert_eq!(values(), before, "a kill only changes the character");
+    act(
+        GameAction::InventoryPutItemInContainer,
+        &[cloak, FIRST_ID, 0],
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while values() != "max_level=2;item_experience=1000000500" {
+        assert!(Instant::now() < deadline, "{}", values());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// What a vassal earns while its patron isn't in the world has to wait in D1 until the
 /// patron is back, which gets it once.
 #[tokio::test]

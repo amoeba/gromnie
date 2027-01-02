@@ -956,6 +956,11 @@ impl Server {
         }
     }
 
+    /// Start again with the same store and the same clock. What the world knew is gone.
+    pub fn restart(&mut self) {
+        self.world = Arc::new(World::new());
+    }
+
     pub fn now(&self) -> f64 {
         self.now.load(Ordering::Relaxed) as f64 / 1000.0
     }
